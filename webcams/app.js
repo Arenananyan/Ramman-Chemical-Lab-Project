@@ -177,7 +177,7 @@ function drawExposure(canvas, video, brightness) {
   context.restore();
 }
 async function capture() {
-  if (el("capture").disabled) return;
+  if (el("capture").disabled) return "Connect both cameras and wait for live frames before capturing.";
   const run = generation;
   busy = true;
   buttons();
@@ -204,7 +204,7 @@ async function capture() {
     context.drawImage(frames[0], 0, 0);
     context.drawImage(frames[1], frames[0].width, 0);
     const blobs = await Promise.all([pair, ...frames].map(png));
-    if (run !== generation) return;
+    if (run !== generation) return "Pair capture was cancelled.";
     urls.forEach(url => URL.revokeObjectURL(url));
     urls = blobs.map(blob => URL.createObjectURL(blob));
     const stamp = new Date().toISOString().replaceAll(":", "-");
@@ -220,8 +220,10 @@ async function capture() {
       frames.map((frame, index) => sides[index] + " " + frame.width + " × " + frame.height).join(" / ");
     el("result").hidden = false;
     message("Pair captured. Download the frames for calibration or reconstruction.");
+    return "Pair captured. Open the camera panel to view or download the PNGs.";
   } catch (error) {
     message(error.message, true);
+    return error.message;
   } finally {
     if (run === generation) {busy = false; buttons();}
   }

@@ -7,9 +7,10 @@ import subprocess
 import sys
 from threading import Lock
 
-from experiment import Experiment
-
 WEB_ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(WEB_ROOT.parent))
+from experiment.manager import Experiment
+
 EXPOSURE_SCRIPTS = {
     "darwin": WEB_ROOT.parent / "camera-exposure-macos.sh",
     "linux": WEB_ROOT.parent / "camera-exposure.sh",
@@ -44,7 +45,7 @@ class WebcamHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
-        if self.path not in {"/camera-exposure", "/experiment/chat"}:
+        if self.path not in {"/camera-exposure", "/experiment/chat", "/experiment/pump-keepalive"}:
             self.send_error(404)
             return
         port = self.server.server_port
@@ -52,17 +53,27 @@ class WebcamHandler(SimpleHTTPRequestHandler):
         if self.headers.get("Origin") not in origins:
             self.send_error(403)
             return
-        if self.path == "/experiment/chat":
+        if self.path in {"/experiment/chat", "/experiment/pump-keepalive"}:
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 12 * 1024 * 1024:
+                limit = 128 if self.path == "/experiment/pump-keepalive" else 12 * 1024 * 1024
+                if not 0 < size <= limit:
                     raise ValueError("Experiment request is missing or too large.")
                 request = json.loads(self.rfile.read(size))
                 if not isinstance(request, dict):
                     raise ValueError("Expected a JSON object.")
-                self.reply_json(experiment.chat(request))
+                if self.path == "/experiment/pump-keepalive":
+                    token = request.get("token")
+                    active = (isinstance(token, str) and not experiment.simulation_only
+                              and experiment.pump.keepalive(token))
+                    self.reply_json({"active": active})
+                else:
+                    self.reply_json(experiment.chat(request))
             except (ValueError, TypeError) as error:
                 self.reply_json({"error": str(error)}, 400)
+            return
+        if experiment.simulation_only:
+            self.reply_json({"error": "Camera controls are disabled in simulation-only mode."}, 403)
             return
         ok, details = apply_exposure()
         if not ok:
@@ -81,12 +92,19 @@ class WebcamHandler(SimpleHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8768)
+    parser.add_argument("--simulation-only", action="store_true", help="Disable camera and live hardware controls")
+    parser.add_argument("--scientist", choices=("auto", "codex"), default="auto",
+                        help="Use Codex CLI for the simulated decision, or Groq when configured")
     args = parser.parse_args()
+    experiment = Experiment(simulation_only=args.simulation_only, use_codex=args.scientist == "codex")
     with ThreadingHTTPServer(("127.0.0.1", args.port), WebcamHandler) as server:
-        ok, details = apply_exposure()
-        print(f"Camera exposure {'applied' if ok else 'failed'}: {details}", flush=True)
-        print(f"Webcams: http://localhost:{args.port}", flush=True)
+        if not args.simulation_only:
+            ok, details = apply_exposure()
+            print(f"Camera exposure {'applied' if ok else 'failed'}: {details}", flush=True)
+        print(f"Experiment desk: http://localhost:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            experiment.pump.close()

@@ -1,8 +1,10 @@
-"""Groq chat and camera-to-motion proposals for the local experiment desk."""
+"""Groq chat and structured decisions for the experiment desk."""
 import json
 import os
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+from .decisions import decision_schema, parse_decision
 
 
 class CoordinatorError(ValueError):
@@ -12,15 +14,26 @@ class CoordinatorError(ValueError):
 class GroqCoordinator:
     endpoint = "https://api.groq.com/openai/v1/chat/completions"
 
+    def __init__(self, model_env="GROQ_MODEL", default_model="openai/gpt-oss-20b"):
+        self.model_env = model_env
+        self.default_model = default_model
+
     @property
     def model(self):
-        return os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"
+        return os.environ.get(self.model_env) or self.default_model
 
     @property
     def configured(self):
         return bool(os.environ.get("GROQ_API_KEY", "").strip())
 
     def ask(self, prompt, context, actions):
+        decision = self.decide(prompt, context, {
+            "action": {"type": "string", "enum": list(actions)},
+            "message": {"type": "string"},
+        })
+        return decision["action"], decision["message"]
+
+    def decide(self, prompt, context, properties):
         payload = {
             "model": self.model,
             "messages": [
@@ -33,15 +46,7 @@ class GroqCoordinator:
                 "json_schema": {
                     "name": "experiment_decision",
                     "strict": True,
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "action": {"type": "string", "enum": list(actions)},
-                            "message": {"type": "string"},
-                        },
-                        "required": ["action", "message"],
-                        "additionalProperties": False,
-                    },
+                    "schema": decision_schema(properties),
                 },
             },
         }
@@ -70,14 +75,9 @@ class GroqCoordinator:
         except ValueError as error:
             raise CoordinatorError("Groq returned invalid JSON.") from error
         try:
-            decision = json.loads(reply["choices"][0]["message"]["content"])
-            action = decision["action"]
-            message = decision["message"]
-            if action not in actions or not isinstance(message, str) or not message.strip():
-                raise ValueError("invalid decision")
+            return parse_decision(reply["choices"][0]["message"]["content"], properties)
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise CoordinatorError("Groq did not return a valid experiment decision.") from error
-        return action, message.strip()[:600]
 
     def chat(self, text, context):
         return self.ask(

@@ -1,9 +1,11 @@
 const uint8_t PUMP_PIN = 9;
 const unsigned long MIN_PULSE_MS = 100;
 const unsigned long MAX_PULSE_MS = 2000;
+const unsigned long MANUAL_TIMEOUT_MS = 2000;
 
 unsigned long startedAt = 0;
 unsigned long pulseMs = 0;
+bool manualOn = false;
 char frame[5];
 uint8_t length = 0;
 bool overflow = false;
@@ -11,6 +13,7 @@ bool overflow = false;
 void stopPump() {
   digitalWrite(PUMP_PIN, HIGH);
   pulseMs = 0;
+  manualOn = false;
 }
 
 void handleFrame() {
@@ -26,7 +29,7 @@ void handleFrame() {
     }
     duration = duration * 10 + (frame[i] - '0');
   }
-  if (duration < MIN_PULSE_MS || duration > MAX_PULSE_MS || pulseMs != 0) {
+  if (duration < MIN_PULSE_MS || duration > MAX_PULSE_MS || pulseMs != 0 || manualOn) {
     Serial.println(F("ERR PULSE"));
     return;
   }
@@ -43,6 +46,9 @@ void setup() {
 }
 
 void loop() {
+  if (manualOn && millis() - startedAt >= MANUAL_TIMEOUT_MS) {
+    stopPump();
+  }
   if (pulseMs != 0 && millis() - startedAt >= pulseMs) {
     stopPump();
     Serial.println(F("Pump DONE"));
@@ -53,14 +59,24 @@ void loop() {
     return;
   }
   const char input = Serial.read();
-  if (input == 'S' || input == '?') {
+  if (input == 'S' || input == '?' || input == 'O' || input == 'K') {
     length = 0;
     overflow = false;
     if (input == 'S') {
       stopPump();
       Serial.println(F("Pump OFF"));
+    } else if (input == '?') {
+      Serial.println(F("PUMP V2"));
+    } else if (input == 'O' && pulseMs == 0 && !manualOn) {
+      startedAt = millis();
+      manualOn = true;
+      digitalWrite(PUMP_PIN, LOW);
+      Serial.println(F("Pump ON"));
+    } else if (input == 'K' && manualOn) {
+      startedAt = millis();
+      Serial.println(F("Pump ALIVE"));
     } else {
-      Serial.println(F("PUMP V1"));
+      Serial.println(F("ERR MANUAL"));
     }
   } else if (input == '\n') {
     handleFrame();

@@ -16,11 +16,10 @@ Use **Digital exposure** to adjust both previews and their saved PNGs together.
 The default of 100% leaves the image data unchanged.
 
 The local server applies the hardware preset at startup and again after
-**Connect cameras**. On this Mac, `bash camera-exposure-macos.sh` uses the two
-A4Tech cameras at USB locations `00130000` and `00140000`. It uses Apple's
-Command Line Tools and reads back manual mode, exposure 80, and gain 0.
-If the cameras move to another hub or port, check `ioreg -p IOUSB -w0` and
-update the location IDs in that script.
+**Connect cameras**. On macOS, `bash camera-exposure-macos.sh` detects the two
+connected A4Tech cameras by their USB locations. It uses Apple's Command Line
+Tools and reads back manual mode, exposure 80, and gain 0. You can also pass
+the two USB location IDs from `ioreg -p IOUSB -w0` directly to the script.
 
 **Capture pair** provides downloads for the combined PNG and the original-size
 left and right PNGs. **Full HD** requires 1920 × 1080 from both cameras and
@@ -262,12 +261,54 @@ its timer expires, and then reports completion. The timer runs even if the
 USB serial link drops while the Nano stays powered. The reported completion
 describes the output state. Measure the dispensed liquid separately.
 
+In Lab Agents, start `webcams/serve.py` with `PUMP_PORT` set to the Arduino
+serial device. Select **Printer control** and enter `pump off`,
+`pump pulse 1.5`, or `pump on`. The timed command accepts 0.1–2 seconds
+and the Nano stops it at the end of the pulse. Manual `pump on` requires
+the updated `timed_pump.ino` (protocol V2). It stays on while the browser
+maintains the connection. Use `pump off` or the **Pump off** button to stop.
+The Nano switches the output off within two seconds of its last keepalive.
+V1 firmware still supports `pump off` and `pump pulse`.
+
 ## Experiment desk
 
-Start the local server and open [localhost:8768](http://localhost:8768).
-Select **Simulation**, click **Start demo**, and answer **yes** or **no** when
-the coordinator asks about the head position. The workflow has Vision,
-Motion, and Pump handlers, and uses the existing mocked printer in simulation.
+Run the two-vessel water simulation with Python 3.10 or newer:
+
+```sh
+python3 webcams/serve.py --simulation-only
+```
+
+Open [localhost:8768](http://localhost:8768). Pick a vessel layout and click
+**Start demo**. The experimenter returns simulated heights, the scientist
+chooses the shorter vessel, and the manager validates the choice and sends
+it to the existing mock printer. Approve the reported head position for one
+simulated 0.5-second pulse, or cancel to keep the simulated pump off. Swap
+the layout and repeat to see the opposite vessel selected.
+
+The scientist uses a labeled local rule by default. Set `GROQ_API_KEY` in
+the server environment to use `openai/gpt-oss-120b`. Set
+`GROQ_SCIENTIST_MODEL` to override that model. The simulation's scientist
+request contains the goal, vessel IDs and heights. Each simulation writes
+its measurements, decision, and device responses to
+`runs/experiment/<run-id>/events.jsonl`.
+
+### Use Codex as the scientist
+
+Sign in to a current Codex CLI with `codex login` and check the session with
+`codex login status`. Start the local desk with:
+
+```sh
+python3 webcams/serve.py --simulation-only --scientist codex
+```
+
+The simulation sends the goal, vessel IDs, and heights to `codex exec` and
+reads its structured decision. The local manager checks that decision before
+positioning the head and waits for approval before pumping. In Codex mode,
+the desk labels the scientist `Codex CLI` and reports a stopped run if the
+CLI fails or the decision is invalid. This mode uses the CLI's saved
+authentication and its associated usage limits.
+
+### Live hardware desk
 
 ```sh
 ./.venv/bin/python -m pip install -r vision/requirements.txt -r pump-control/requirements.txt
