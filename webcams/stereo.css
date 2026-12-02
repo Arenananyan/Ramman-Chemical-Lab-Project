@@ -1,0 +1,25 @@
+.stereo-attachment {display: grid; gap: .55rem; margin-block: .6rem; min-width: 0;}
+.stereo-attachment p {margin: 0;}
+.stereo-attachment select, .stereo-attachment button {justify-self: start; max-width: 100%;}
+.stereo-attachment a {overflow-wrap: anywhere; color: inherit; text-decoration: underline;}
+.stereo-frames {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem;}
+.stereo-frames .stereo-photo {position: relative; display: block; line-height: 0; margin-bottom: .35rem;}
+.stereo-frames .stereo-photo img {width: 100%; height: auto; cursor: crosshair; display: block; border-radius: .35rem;}
+.stereo-frames .stereo-photo span {position: absolute; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: rgba(0,115,80,.65); box-shadow: 0 0 0 1px black; transform: translate(-50%, -50%); pointer-events: none;}
+@media(max-width: 560px) { .stereo-frames {grid-template-columns: minmax(0, 1fr);} }
+
+.stereo-precision {display: grid; gap: .3rem; margin: .35rem 0;}
+.stereo-precision[hidden], .stereo-photo span[hidden] {display: none;}
+.stereo-pixel {font-variant-numeric: tabular-nums; font-size: .85rem;}
+.stereo-loupe {display: block; width: min(180px, 100%); height: auto; cursor: crosshair; image-rendering: pixelated;}
+.stereo-nudges {display: flex; flex-wrap: wrap; gap: .2rem;}
+.stereo-nudges button {min-width: 38px; min-height: 38px; font-size: 1.05rem;}
+.stereo-photo img:focus-visible {outline: 2px solid var(--accent, #317c58); outline-offset: 2px;}
+
+.cap-outline { position: absolute; border: 2px solid #63ff9b; border-radius: 50%; box-shadow: 0 0 0 1px #183e24; pointer-events: none; }
+
+.reference-guide {display: none; position: absolute; color: #ffdc62; font: bold 14px/1 sans-serif; text-shadow: 0 1px 2px black, 0 0 3px black; pointer-events: none; padding-left: 7px;}
+.reference-guide::before {content: ""; position: absolute; top: -3px; left: -3px; width: 6px; height: 6px; border: 1px solid #ffdc62; border-radius: 50%; box-shadow: 0 0 0 1px black;}
+.show-reference-guides .reference-guide {display: block;}
+.show-reference-guides .stereo-photo img {cursor: default;}
+.show-reference-guides .stereo-precision {display: none;}

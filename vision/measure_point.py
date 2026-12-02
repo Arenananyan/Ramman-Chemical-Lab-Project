@@ -14,26 +14,54 @@ from stereo_scan import Camera
 DEFAULT_REGISTRATION = Path(__file__).with_name("raman-printer-registration-20261127.json")
 
 
-def measure_point(left_px, right_px, image_size, capture_y_mm, registration=DEFAULT_REGISTRATION):
-    """Measure one point, using pixels local to each image in calibration order."""
+def load_registration(registration=DEFAULT_REGISTRATION):
     registration = Path(registration)
     profile = json.loads(registration.read_text())
     calibration = json.loads((registration.parent / profile["stereo_calibration"]).read_text())
-    if tuple(image_size) != tuple(calibration["image_size"]):
-        width, height = calibration["image_size"]
-        raise ValueError(f"Expected {width} × {height} pixels per camera.")
+    return profile, calibration
+
+
+def cameras_for_size(calibration, image_size, *, same_framing=False):
+    width, height = calibration["image_size"]
+    image_width, image_height = image_size
+    cameras = [Camera.from_dict(entry) for entry in calibration["cameras"]]
+    if len(cameras) != 2:
+        raise ValueError("The stereo calibration must contain exactly two cameras.")
+    if (image_width, image_height) == (width, height):
+        return cameras
+    if not same_framing or image_width <= 0 or image_width * height != image_height * width:
+        raise ValueError(f"Expected {width} × {height} pixels per camera or a proportional image with identical framing.")
+    scale = image_width / width
+    for camera in cameras:
+        camera.matrix[:2] *= scale
+        camera.matrix[:2, 2] += (scale - 1) / 2
+    return cameras
+
+
+def require_capture_y(profile, capture_y_mm):
     if not math.isclose(capture_y_mm, profile["capture_printer_y_mm"], rel_tol=0, abs_tol=0.005):
         raise ValueError(f"This registration expects capture at printer Y = {profile['capture_printer_y_mm']} mm.")
 
+
+def printer_coordinates(profile, stereo_xyz):
+    transform = np.asarray(profile["printer_xyz_from_stereo_xyz1"], dtype=np.float64)
+    if transform.shape != (3, 4) or not np.isfinite(transform).all():
+        raise ValueError("The printer registration must contain a finite 3 × 4 matrix.")
+    printer_xyz = transform @ np.r_[stereo_xyz, 1.0]
+    return dict(zip(("x", "y", "z"), printer_xyz.tolist()))
+
+
+def measure_point(left_px, right_px, image_size, capture_y_mm, registration=DEFAULT_REGISTRATION, *, same_framing=False):
+    """Measure one point, using pixels local to each image in calibration order."""
+    profile, calibration = load_registration(registration)
+    cameras = cameras_for_size(calibration, image_size, same_framing=same_framing)
+    require_capture_y(profile, capture_y_mm)
     pixels = np.asarray([left_px, right_px], dtype=np.float64)
     if pixels.shape != (2, 2) or not np.isfinite(pixels).all():
         raise ValueError("Provide one finite (x, y) pixel coordinate per camera.")
     if (pixels < 0).any() or (pixels >= image_size).any():
         raise ValueError("Pixel coordinates must fall within their respective camera images.")
 
-    cameras = [Camera.from_dict(entry) for entry in calibration["cameras"]]
-    if len(cameras) != 2:
-        raise ValueError("The stereo calibration must contain exactly two cameras.")
     projection = [np.column_stack((camera.rotation, camera.translation)) for camera in cameras]
     normalized = [
         cv2.undistortPoints(pixel.reshape(1, 1, 2), camera.matrix, camera.distortion).reshape(2, 1)
@@ -53,12 +81,8 @@ def measure_point(left_px, right_px, image_size, capture_y_mm, registration=DEFA
         )
         reprojection_errors.append(float(np.linalg.norm(projected.ravel() - pixel)))
 
-    transform = np.asarray(profile["printer_xyz_from_stereo_xyz1"], dtype=np.float64)
-    if transform.shape != (3, 4) or not np.isfinite(transform).all():
-        raise ValueError("The printer registration must contain a finite 3 × 4 matrix.")
-    printer_xyz = transform @ np.r_[stereo_xyz, 1.0]
     return {
-        "printer_xyz_mm": dict(zip(("x", "y", "z"), printer_xyz.tolist())),
+        "printer_xyz_mm": printer_coordinates(profile, stereo_xyz),
         "reprojection_error_px": dict(zip(("left", "right"), reprojection_errors)),
     }
 

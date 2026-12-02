@@ -6,12 +6,15 @@
   <meta name="theme-color" content="#fdfefd">
   <title>Lab Agents · PhotonicsAI</title>
   <link rel="icon" href="assets/photonicsai-logo.png">
-  <link rel="stylesheet" href="style.css?v=workspace-1">
+  <link rel="stylesheet" href="style.css?v=chat-v2">
   <script>
     try { document.documentElement.dataset.theme = localStorage.getItem("labTheme") === "dark" ? "dark" : "light"; } catch {}
   </script>
-  <script src="app.js?v=printer-control" defer></script>
-  <script src="experiment.js?v=pump-control" defer></script>
+  <link rel="stylesheet" href="stereo.css?v=cylinder-loop">
+  <script src="app.js?v=chat-v2" defer></script>
+  <script src="chat-history.js" defer></script>
+  <script src="stereo.js?v=cylinder-loop" defer></script>
+  <script src="experiment.js?v=cylinder-loop" defer></script>
 </head>
 <body>
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -40,6 +43,7 @@
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V4h6v2m-9 0 1 14h10l1-14M10 10v6m4-6v6"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/></symbol>
     <symbol id="i-optic" viewBox="0 0 32 32"><g fill="none" stroke="currentColor" stroke-width="1.4"><path d="M7 8v16M11.5 5v22M16 3v26M20.5 5v22M25 8v16"/><path d="M3 16h26" opacity=".5"/></g></symbol>
     <symbol id="i-theme" viewBox="0 0 24 24"><path d="M20.2 15.5A8.5 8.5 0 0 1 8.5 3.8 8.5 8.5 0 1 0 20.2 15.5Z"/><path d="M16 3v3M14.5 4.5h3"/></symbol>
@@ -76,6 +80,7 @@
         </div>
       </div>
       <button id="open-cameras" class="text-button service-link" type="button" data-label="Camera ↗" hidden>Camera ↗</button>
+      <p id="workspace-notice" class="endpoint-note" role="alert" hidden></p>
       <p id="experiment-engine" class="endpoint-note"></p>
       <p id="pump-status" class="endpoint-note" role="status" hidden></p>
       <p id="experiment-availability" class="endpoint-note" role="status" hidden></p>
@@ -143,8 +148,10 @@
         <h2 id="printer-controls-title" class="card-heading" data-label="Printer control">Printer control</h2>
         <div class="card-body">
           <p data-label="Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed.">Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed.</p>
-          <p data-label="Pump commands are pump on, pump off, and pump pulse SECONDS.">Pump commands are pump on, pump off, and pump pulse SECONDS.</p>
+          <p data-label="V1 and V2 support pump off and pulses of 0.1–2 seconds. Manual pump on requires V2 and stops when keepalive is lost.">V1 and V2 support pump off and pulses of 0.1–2 seconds. Manual pump on requires V2 and stops when keepalive is lost.</p>
+          <button class="button primary" type="button" data-command="run cylinder loop" data-label="Run cylinder loop">Run cylinder loop</button>
           <button class="button secondary" type="button" data-command="status" data-label="Check status">Check status</button>
+          <button class="button secondary" type="button" data-command="pump firmware" data-label="Read pump firmware">Read pump firmware</button>
         </div>
       </section>
 
@@ -163,82 +170,36 @@
         <summary class="card-heading"><svg aria-hidden="true"><use href="#i-eye"></use></svg><span data-label="Camera setup">Camera setup</span></summary>
         <div class="card-body">
           <section class="toolbar" aria-label="Camera controls">
-<button id="connect" class="primary">Connect cameras</button>
-<button id="refresh">Refresh devices</button>
-<button id="stop" disabled>Stop cameras</button>
-<label for="camera-resolution">Camera resolution</label>
+<button id="connect" class="primary" data-label="Connect cameras">Connect cameras</button>
+<button id="refresh" data-label="Refresh devices">Refresh devices</button>
+<button id="stop" disabled data-label="Stop cameras">Stop cameras</button>
+<label for="camera-resolution" data-label="Camera resolution">Camera resolution</label>
 <select id="camera-resolution">
-  <option value="preview">Full HD · 1920 × 1080 per camera</option>
-  <option value="calibrated">Calibrated pair · 1024 × 576</option>
+  <option value="preview" data-label="Full HD · 1920 × 1080 per camera">Full HD · 1920 × 1080 per camera</option>
+  <option value="calibrated" data-label="Calibrated pair · 1024 × 576">Calibrated pair · 1024 × 576</option>
 </select>
 <div class="exposure">
-  <label for="exposure">Digital exposure · both cameras</label>
+  <label for="exposure" data-label="Digital exposure · both cameras">Digital exposure · both cameras</label>
   <input id="exposure" type="range" min="25" max="200" step="1" value="100">
   <output id="exposure-info" for="exposure">100%</output>
 </div>
-<p id="status" role="status" aria-live="polite">Connect to allow camera access, then choose two different devices.</p>
+<p id="status" role="status" aria-live="polite" data-label="Connect to allow camera access, then choose two different devices.">Connect to allow camera access, then choose two different devices.</p>
 </section>
 <section class="views" aria-label="Live cameras">
-<article><div class="heading"><h2>01 / Left view</h2><span id="left-info">Offline</span></div>
-<label for="left-device">Camera</label><select id="left-device" disabled><option value="">Connect to find cameras</option></select>
-<div class="viewport"><video id="left-video" autoplay muted playsinline aria-label="Left webcam preview"></video><canvas id="left-display" class="digital-display" aria-hidden="true" hidden></canvas><p id="left-empty">Waiting for left camera</p></div></article>
-<article><div class="heading"><h2>02 / Right view</h2><span id="right-info">Offline</span></div>
-<label for="right-device">Camera</label><select id="right-device" disabled><option value="">Connect to find cameras</option></select>
-<div class="viewport"><video id="right-video" autoplay muted playsinline aria-label="Right webcam preview"></video><canvas id="right-display" class="digital-display" aria-hidden="true" hidden></canvas><p id="right-empty">Waiting for right camera</p></div></article>
+<article><div class="heading"><h2 data-label="01 / Left view">01 / Left view</h2><span id="left-info" data-label="Offline">Offline</span></div>
+<label for="left-device" data-label="Camera">Camera</label><select id="left-device" disabled><option value="" data-label="Connect to find cameras">Connect to find cameras</option></select>
+<div class="viewport"><video id="left-video" autoplay muted playsinline aria-label="Left webcam preview"></video><canvas id="left-display" class="digital-display" aria-hidden="true" hidden></canvas><p id="left-empty" data-label="Waiting for left camera">Waiting for left camera</p></div></article>
+<article><div class="heading"><h2 data-label="02 / Right view">02 / Right view</h2><span id="right-info" data-label="Offline">Offline</span></div>
+<label for="right-device" data-label="Camera">Camera</label><select id="right-device" disabled><option value="" data-label="Connect to find cameras">Connect to find cameras</option></select>
+<div class="viewport"><video id="right-video" autoplay muted playsinline aria-label="Right webcam preview"></video><canvas id="right-display" class="digital-display" aria-hidden="true" hidden></canvas><p id="right-empty" data-label="Waiting for right camera">Waiting for right camera</p></div></article>
 </section>
-<section class="capture-bar"><div><h2>Capture a pair</h2><p>Save both current frames together or as individual PNGs.</p><small>Browser captures are approximate in time. Hardware synchronization requires camera support.</small></div><button id="capture" class="primary" disabled>Capture pair ↗</button></section>
-<section id="result" hidden>
-  <div class="heading">
-    <h2>Latest capture</h2>
-    <div class="downloads">
-      <a id="pair-download" download>Download pair PNG</a>
-      <a id="pair-full-size" target="_blank" rel="noopener">Open full-size pair</a>
-      <a id="left-download" download>Left PNG</a>
-      <a id="right-download" download>Right PNG</a>
-    </div>
-  </div>
-  <p id="details"></p>
-  <img id="preview" alt="Latest captured pair">
-</section>
+<section class="capture-bar"><div><h2 data-label="Capture a pair">Capture a pair</h2><p data-label="Save both current frames together or as individual PNGs.">Save both current frames together or as individual PNGs.</p><small data-label="Browser captures are approximate in time. Hardware synchronization requires camera support.">Browser captures are approximate in time. Hardware synchronization requires camera support.</small></div><button id="capture" class="primary" disabled data-label="Capture pair ↗">Capture pair ↗</button></section>
+<label class="check-label"><input type="checkbox" id="stereo-order"><span data-label="I verified the calibration order. The probe is on the right in the first view and on the left in the second.">I verified the calibration order. The probe is on the right in the first view and on the left in the second.</span></label>
         </div>
       </details>
 
       <section id="conversation" class="conversation" aria-label="Experiment conversation" hidden>
-        <p id="conversation-title" class="user-message"></p>
-        <div class="assistant-turn">
-          <span class="assistant-avatar" aria-hidden="true"><svg><use href="#i-optic"></use></svg></span>
-          <strong class="assistant-name">Lab Agents</strong>
-          <details id="activity-trace" class="activity-trace">
-            <summary><svg aria-hidden="true"><use href="#i-optic"></use></svg><span data-label="Activity trace">Activity trace</span><span aria-hidden="true">·</span><span id="run-phase" aria-live="polite">Ready</span></summary>
-            <div id="chat-log" class="chat-log" role="log" aria-label="Experiment messages"></div>
-          </details>
-          <p id="run-summary" class="run-summary" aria-live="polite"></p>
-
-          <section id="measurements-card" class="card" aria-labelledby="measurements-title" hidden>
-            <h2 id="measurements-title" class="card-heading"><svg aria-hidden="true"><use href="#i-scan"></use></svg><span data-label="Vessels by measured height">Vessels by measured height</span></h2>
-            <div class="card-body measurement-body">
-              <table>
-                <thead><tr><th scope="col" data-label="Vessel">Vessel</th><th scope="col" data-label="Height (mm)">Height (mm)</th><th scope="col">X (mm)</th><th scope="col">Y (mm)</th></tr></thead>
-                <tbody id="vessel-rows"></tbody>
-              </table>
-            </div>
-          </section>
-
-          <section id="position-check" class="card" aria-labelledby="approval-title" hidden>
-            <h2 id="approval-title" class="card-heading">
-              <svg aria-hidden="true"><use href="#i-check"></use></svg>
-              <span id="approval-heading" data-label="Review the head position">Review the head position</span>
-              <span class="card-meta" data-label="Approval required">Approval required</span>
-            </h2>
-            <div class="card-body">
-              <p id="approval-detail"></p>
-              <div class="actions">
-                <button id="approve-position" class="button primary" type="button" data-label="Approve pulse">Approve pulse</button>
-                <button id="reject-position" class="button secondary" type="button" data-label="Cancel command">Cancel command</button>
-              </div>
-            </div>
-          </section>
-        </div>
+        <div id="chat-log" role="log" aria-label="Conversation"></div>
       </section>
     </main>
 
@@ -246,7 +207,7 @@
       <div class="composer-stack">
         <form id="chat-form" class="composer">
           <label class="sr-only" for="chat-input" data-label="Message the coordinator">Message the coordinator</label>
-          <input id="chat-input" name="message" placeholder="Ask your lab to do something…" maxlength="120" autocomplete="off" required>
+          <input id="chat-input" name="message" placeholder="Ask your lab to do something…" maxlength="2000" autocomplete="off" required>
           <div class="composer-bottom">
             <span class="composer-hint"><svg aria-hidden="true"><use href="#i-optic"></use></svg><span id="composer-hint" data-label="Try start demo or status">Try start demo or status</span></span>
             <button id="send" class="send-button" type="submit" aria-label="Send command"><svg aria-hidden="true"><use href="#i-send"></use></svg></button>

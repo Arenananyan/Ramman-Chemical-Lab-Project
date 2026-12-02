@@ -1,6 +1,6 @@
 # Ramman-Chemical Lab Project
 
-Estimate the dimensions and position of an upright cylinder from a calibrated pair of images, and operate a Klipper-based 3D printer from a Mac. The vision and printer tools currently run separately.
+Estimate the dimensions and position of an upright cylinder from a calibrated pair of images, and operate a Klipper-based 3D printer from a Mac. The Lab Agents desk connects stereo measurements to supervised printer moves.
 
 ## Vision
 
@@ -12,8 +12,7 @@ then open [localhost:8768](http://localhost:8768) in Safari or Chrome. Click
 webcams and offers a separate selector for each view. Close other apps using
 the cameras if a device cannot start.
 
-Use **Digital exposure** to adjust both previews and their saved PNGs together.
-The default of 100% leaves the image data unchanged.
+Use **Digital exposure** to adjust preview brightness. Measurements and PNG downloads use the original camera pixels.
 
 The local server applies the hardware preset at startup and again after
 **Connect cameras**. On macOS, `bash camera-exposure-macos.sh` detects the two
@@ -21,14 +20,31 @@ connected A4Tech cameras by their USB locations. It uses Apple's Command Line
 Tools and reads back manual mode, exposure 80, and gain 0. You can also pass
 the two USB location IDs from `ioreg -p IOUSB -w0` directly to the script.
 
-**Capture pair** provides downloads for the combined PNG and the original-size
-left and right PNGs. **Full HD** requires 1920 × 1080 from both cameras and
-saves a 3840 × 1080 combined PNG. The in-page image fits the available screen
-width. Use **Download pair PNG** to share the original file, or **Open
-full-size pair** to inspect it. **Calibrated pair** captures at 1024 × 576
-per camera for the existing stereo calibration. Capture times are approximate,
-without hardware synchronization. Frames stay in the browser. Stop the cameras
-with **Stop cameras**, and stop the local server with Ctrl-C in Terminal.
+**Capture pair** saves both original PNGs and their combined view with the request in chat. Full HD produces two 1920 × 1080 frames and one 3840 × 1080 PNG. Calibrated mode produces 1024 × 576 frames. The browser waits for a new frame from each camera, then samples both in one turn. Frame timing is approximate because each camera has its own clock. Downloads remain available after reloading the same browser on the same origin. Deleting a chat removes its stored frames. A failed pose check still permits downloading the photos. Use **Stop cameras** to release them.
+
+Send `detect object` to capture both cameras and locate the cylinder cap automatically. Before registration, the browser looks for a matching red or dark cap against the light paper and outlines it in both frames. Image-only results carry no printer coordinates or move target.
+
+### Registering a stereo measurement
+
+1. Choose the two camera devices in calibration order. At the reference pose the first view shows the probe on the right and the second shows it on the left. Confirm that order in **Camera setup**. Browsers can change the order or rotate device identifiers. The saved slot labels are a starting suggestion after reconnecting.
+2. With the printer homed and idle at **Y = 222.94 mm**, send `capture pair`. The server compares live and commanded positions and Klipper's motion timestamp immediately before and after the capture. The home preset uses **Y = 222 mm**.
+3. Send `detect object` or select **Detect cylinder in this pair**. The local vision service looks for the three ink dots on the registered paper in both originals’ camera order and checks their six measured centers against the saved projections. When all six agree, the same request fits the cylinder and returns its estimated top-center printer XYZ. If a mark is hidden, ambiguous or displaced, the chat gives the reason. Manual fallback: select each physical paper registration mark (A, B, C) in both images and press **Verify A/B/C**. Click the approximate position, then tap the magnified original or use the arrows for one-pixel adjustments in the original image. The saved calibration projects all three marks into each camera. Agreement must be within 3 pixels at calibration resolution, or 5.625 pixels for Full HD. Full HD requires the original field of view, focus and camera mounting. Reconnecting, reversing cameras or changing resolution requires verifying the reference again.
+4. Select **Detect cylinder in this pair** or send `detect object` to acquire and fit a fresh pair. For a manual measurement, select the same physical point in both frames and send `determine`. Cylinder fits report the estimated top center, stereo dimensions and two-view fit quality. A manual estimate reports the two reprojection errors. The local vision server receives a JPEG copy for detection. Images never enter the Codex prompt.
+5. Send `move to point 1 200 5` to preview travel to point 1 at a final printer Z of 200 mm and 5 mm/s. XY travel stays at the higher of the starting and final Z. The head rises before crossing or descends at the destination. The requested Z must clear the measured surface by at least 10 mm. Inspect both path segments and approve at the setup. Points belong to their originating chat and capture. New captures, changed camera setup and page/server reloads require a fresh measurement before planning travel. Capture again whenever the object or cameras move.
+
+### Run the cylinder loop
+
+To rehearse the full sequence locally, start the isolated desk from the repository root:
+
+```sh
+.venv/bin/python tests/serve_cylinder_dry_run.py
+```
+
+Open [the dry-run desk](http://localhost:8770/) and send **run cylinder loop**. The desk supplies two synthetic camera streams, an in-memory printer and a simulated Nano. It runs the same reference check, cylinder fit, path planner and approval sequence as Printer control. Review the approach, approve the simulated 0.5-second pulse, and review the return to home. The home preset is X 100, Y 222, Z 200 mm at 30 mm/s. For another capture, click **Preview capture pose** and approve the simulated move back to X 100, Y 222.940, Z 200 mm.
+
+On the [hardware desk](http://localhost:8769/), select **Printer control**. **Run cylinder loop** captures a fresh pair. After a registered fit, **move to it** previews an approach to the current cylinder. The pump outlet must coincide with the calibrated stock nozzle tip for this approach. The nozzle travels at clearance and stops 10 mm above the measured top. A separate approval confirms the outlet is aligned over an open receiver for one 0.5-second pulse. The Arduino must acknowledge completion before the app previews the return. The return path lifts to travel height before crossing to home. Every physical step has its own approval.
+
+When reference verification fails, the capture card can show the saved A/B/C positions over both frames. Use these guides to compare the dots on the physical paper with the registered framing. A changed camera mount or bed registration requires restoring that setup or measuring and validating a new registration. The marks and the cylinder must stay in place from capture through the approach.
 
 ### Lab setup and reference coordinates
 
@@ -268,7 +284,10 @@ and the Nano stops it at the end of the pulse. Manual `pump on` requires
 the updated `timed_pump.ino` (protocol V2). It stays on while the browser
 maintains the connection. Use `pump off` or the **Pump off** button to stop.
 The Nano switches the output off within two seconds of its last keepalive.
-V1 firmware still supports `pump off` and `pump pulse`.
+Use `pump firmware` to query the connected Nano. V1 supports OFF and timed
+pulses. V2 also supports manual ON with its two-second firmware watchdog.
+A failed acknowledgment leaves the output state unconfirmed. Use **Pump off**
+to request and check the OFF acknowledgment.
 
 ## Experiment desk
 
@@ -292,7 +311,7 @@ request contains the goal, vessel IDs and heights. Each simulation writes
 its measurements, decision, and device responses to
 `runs/experiment/<run-id>/events.jsonl`.
 
-### Use Codex as the scientist
+### Use Codex for lab chat and the scientist
 
 Sign in to a current Codex CLI with `codex login` and check the session with
 `codex login status`. Start the local desk with:
@@ -307,6 +326,60 @@ positioning the head and waits for approval before pumping. In Codex mode,
 the desk labels the scientist `Codex CLI` and reports a stopped run if the
 CLI fails or the decision is invalid. This mode uses the CLI's saved
 authentication and its associated usage limits.
+
+Lab chat sends the current question, mode, selection state and up to ten prior
+text entries from the same thread to Codex. English and Armenian follow-ups use
+that history. Previous readings are labeled as historical in the model prompt.
+In **Printer control**, “What’s the printer position?” requests fresh status,
+“Can you detect the object?” requests a fresh stereo pair, and “determine”
+measures a selected correspondence. Model actions are limited to listed
+read-only operations. Use `ask …` for a text explanation. A chat retry can
+only return text. Submit pump commands directly and review moves in the
+originating thread. After an intervening conversation, use **Approve pulse** to confirm an experiment pulse explicitly.
+
+The sidebar keeps a stable title, text, and experiment results for each chat in
+this browser. Opening the updated page migrates the earlier session history.
+Original capture PNGs are stored locally in IndexedDB. Delete chat asks for
+confirmation and cancels the thread’s outstanding approval on the server.
+Move approval expires after two minutes. A server restart invalidates previews
+and measured move targets.
+
+For the Mac desk, keep the printer SSH connection in one Terminal tab. After
+checking the printer address and Arduino device, run the following from the
+repository root in another tab. Open [Lab Agents](http://localhost:8769/).
+
+```sh
+# Printer connection tab
+./printer connect 192.168.10.138
+
+# Desk tab
+SSH_HOST=192.168.10.138 PRINTER_ALLOW_MOTION=1 PUMP_PORT=/dev/cu.usbserial-1120 \
+  .venv/bin/python webcams/serve.py --port 8769 --scientist codex
+```
+
+The CLI uses its saved login. For startup failures, run `codex login status`
+in the Terminal launching the desk. A restricted process may read the login
+and still lack permission to initialize the CLI or connect to its service.
+The desk checks common macOS install paths. Set `LAB_CODEX_CLI` to the
+executable when using another installation.
+
+### Repeating the desk checks
+
+Run from the repository root with the vision, pump and printer test
+dependencies installed in `.venv`.
+
+```sh
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -m unittest discover -s vision -p 'test_*.py'
+(cd printer-control && ../.venv/bin/python -m unittest discover -s tests)
+node --test tests/test_chat_history.cjs
+```
+
+With the desk running and Playwright plus its Chromium browser installed,
+run `node --test tests/test_chat_browser.cjs tests/test_stereo_picker.browser.cjs`.
+The browser chat regression intercepts the device endpoints. For physical
+checks, use the desk with the operator present and inspect the reported device
+acknowledgments.
 
 ### Live hardware desk
 

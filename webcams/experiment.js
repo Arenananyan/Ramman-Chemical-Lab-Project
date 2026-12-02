@@ -55,7 +55,10 @@ const armenian = {
   "Cancel command": "Չեղարկել հրամանը",
   "Message the coordinator": "Գրել համակարգողին",
   "Try start demo or status": "Փորձիր start demo կամ status",
-  "Try status or move X Y Z [SPEED]": "Փորձիր status կամ move X Y Z [SPEED]",
+  "Try detect object, move home, or status": "Փորձիր detect object, move home կամ status",
+  "Chat with the lab assistant or enter a command": "Զրուցիր լաբի օգնականի հետ կամ մուտքագրիր հրաման",
+  "Lab assistant": "Լաբի օգնական",
+  "Conversation and activity": "Զրույց և քայլերի գրանցում",
   "Ask your lab to do something…": "Առաջադրանք տուր լաբին…",
   "Photonics assistant": "Photonics օգնական",
   "Start the water demo or check the run from here.": "Այստեղից սկսիր ջրային փորձը կամ ստուգիր դրա վիճակը։",
@@ -88,164 +91,364 @@ const armenian = {
   "Close assistant": "Փակել օգնականը"
 };
 
-const phases = {
-  idle: "Ready", awaiting: "Awaiting confirmation", cancelled: "Cancelled",
-  completed: "Complete", expired: "Position check expired", failed: "Stopped"
-};
-const newConversation = () => ({title: "", runId: null, mode: null, phase: "idle", messages: [], summary: "", simulation: null});
+Object.assign(armenian, {
+  "Connect cameras": "Միացնել տեսախցիկները",
+  "Refresh devices": "Թարմացնել սարքերի ցանկը",
+  "Stop cameras": "Անջատել տեսախցիկները",
+  "Camera resolution": "Տեսախցիկների լուծաչափը",
+  "Full HD · 1920 × 1080 per camera": "Full HD · 1920 × 1080 յուրաքանչյուր տեսախցիկի համար",
+  "Calibrated pair · 1024 × 576": "Չափաբերված զույգ · 1024 × 576",
+  "Digital exposure · both cameras": "Թվային լուսակայում · երկու տեսախցիկների համար",
+  "01 / Left view": "01 / Ձախ պատկեր",
+  "02 / Right view": "02 / Աջ պատկեր",
+  "Camera": "Տեսախցիկ",
+  "Connect to find cameras": "Միացրու՝ տեսախցիկները գտնելու համար",
+  "Waiting for left camera": "Սպասում ենք ձախ տեսախցիկին",
+  "Waiting for right camera": "Սպասում ենք աջ տեսախցիկին",
+  "Capture a pair": "Նկարել երկու պատկեր",
+  "Save both current frames together or as individual PNGs.": "Պահպանիր երկու կադրերը միասին կամ առանձին PNG ֆայլերով։",
+  "Browser captures are approximate in time. Hardware synchronization requires camera support.": "Կադրերի պահերը մոտավոր են։ Ճշգրիտ համաժամացման համար անհրաժեշտ է տեսախցիկների սարքային աջակցություն։",
+  "Capture pair ↗": "Նկարել զույգը ↗",
+  "Connect to allow camera access, then choose two different devices.": "Միացրու տեսախցիկները, թույլատրիր հասանելիությունը և ընտրիր երկու տարբեր սարքեր։",
+  "Offline": "Անջատված է",
+  "Cameras stopped.": "Տեսախցիկներն անջատված են։",
+  "Pair captured.": "Զույգը նկարահանված է։",
+  "Allow camera access when your browser asks.": "Թույլատրիր տեսախցիկների օգտագործումը, երբ դիտարկիչը հարցնի։",
+  "Both cameras are live.": "Երկու տեսախցիկներն էլ միացված են։",
+  "Only one camera is available. Connect a second webcam for paired capture.": "Հասանելի է մեկ տեսախցիկ։ Զույգ նկարելու համար միացրու երկրորդը։",
+  "Applying the lab exposure preset…": "Կիրառվում է լաբորատորիայի լուսակայման կարգավորումը…",
+  "Lab exposure preset applied.": "Լուսակայման կարգավորումը կիրառվել է։",
+  "Lab exposure preset unavailable. See the server terminal for details.": "Լուսակայման կարգավորումը հասանելի չէ։ Մանրամասները տես սերվերի տերմինալում։",
+  "Device list refreshed. Connect cameras to apply the selections.": "Սարքերի ցանկը թարմացվել է։ Ընտրված տեսախցիկներն օգտագործելու համար սեղմիր միացման կոճակը։",
+  "Devices changed. Refresh devices and connect cameras again.": "Սարքերը փոխվել են։ Թարմացրու ցանկը և նորից միացրու տեսախցիկները։",
+  "Printer session": "Տպիչի զրույց", "Lab session": "Լաբորատոր զրույց", "You": "Դու",
+  "Delete chat": "Ջնջել զրույցը", "Delete this chat?": "Ջնջե՞լ այս զրույցը։",
+  "Any pending approval in this chat will be cancelled.": "Այս զրույցի սպասող հաստատումը կչեղարկվի։",
+  "Retry chat reply": "Կրկին ստանալ զրույցի պատասխանը",
+  "Device activity": "Սարքերի գրանցումներ", "Capture pair": "Նկարել զույգը",
+  "The page reloaded before the reply arrived.": "Էջը վերաբեռնվեց նախքան պատասխանի ստացումը։",
+  "Review device status before submitting another command.": "Ստուգիր սարքի վիճակը՝ նոր հրաման տալուց առաջ։",
+  "Cancel": "Չեղարկել", "Delete failed": "Չհաջողվեց ջնջել",
+  "Pending approval": "Սպասում է հաստատման",
+  "V1 and V2 support pump off and pulses of 0.1–2 seconds. Manual pump on requires V2 and stops when keepalive is lost.": "V1 և V2 տարբերակները կատարում են pump off և 0.1–2 վ տևողությամբ իմպուլսներ։ Ձեռքով pump on-ը հասանելի է V2-ում և անջատվում է կապի կորստի դեպքում։",
+  "I verified the calibration order. The probe is on the right in the first view and on the left in the second.": "Ստուգել եմ տեսախցիկների հերթականությունը․ առաջին պատկերում զոնդը աջ կողմում է, երկրորդում՝ ձախ։",
+  "Chat storage is unavailable. Changes are visible in this tab.": "Զրույցի հիշողությունն անհասանելի է։ Փոփոխությունները տեսանելի են այս ներդիրում։",
+  "Read pump firmware": "Ստուգել պոմպի տարբերակը",
+  "Run cylinder loop": "Գործարկել գլանի ցիկլը",
+  "Preview approach to cylinder": "Դիտել գլանին մոտենալու ուղին",
+  "The capture for this loop is no longer current. Cancel this run and take a fresh pair.": "Այս ցիկլի նկարահանումն այլևս ընթացիկ չէ։ Չեղարկիր ցիկլը և նկարիր նոր զույգ։",
+  "Review approach to cylinder": "Ստուգիր գլանին մոտենալու ուղին",
+  "Review pump pulse": "Ստուգիր պոմպի իմպուլսը",
+  "Review return home": "Ստուգիր սկզբնական դիրքին վերադառնալու ուղին",
+  "I verified that the pump outlet is at the calibrated nozzle tip.": "Ստուգել եմ, որ պոմպի ելքը գտնվում է չափաբերված գլխիկի ծայրին։",
+  "I verified that the outlet is over an open receiver and a 0.5-second pulse is appropriate.": "Ստուգել եմ, որ ելքը բաց անոթի վերևում է, և 0.5 վայրկյան տևողությամբ իմպուլսը հարմար է։",
+  "Review or cancel the pending action before starting another loop.": "Նոր ցիկլ սկսելուց առաջ հաստատիր կամ չեղարկիր սպասող գործողությունը։",
+  "Detect the cylinder in a fresh pair to measure its printer XYZ.": "Գտիր գլանը նոր զույգ նկարներում՝ տպիչի XYZ կոորդինատները չափելու համար։",
+  "Loop stopped before the approach preview.": "Ցիկլը կանգ է առել մինչև մոտեցման ուղու նախադիտումը։",
+  "Return to the capture chat to preview the approach.": "Մոտեցման ուղին տեսնելու համար վերադարձիր նկարահանման զրույց։"
+});
 
 let language = "en";
 try { language = localStorage.getItem("labLanguage") === "hy" ? "hy" : "en"; } catch {}
-let conversation = newConversation();
+const translate = text => language === "hy" ? (armenian[text] || text) : text;
 let historyEntries = [];
-let sending = false;
+let conversation = ChatHistory.create("simulation");
 let serviceConfig;
 let serviceUnavailable = false;
 let pumpToken = null;
+let pumpNeedsOff = false;
+let pumpOffTurn = null;
+let pumpEpoch = 0;
+const requests = new Map();
+const deleting = new Set();
 
+function notice(text) {
+  el("workspace-notice").textContent = text;
+  el("workspace-notice").hidden = !text;
+}
+function storageWarning() {
+  notice(translate("Chat storage is unavailable. Changes are visible in this tab."));
+}
 try {
-  const saved = JSON.parse(sessionStorage.getItem("rammanWorkspace"));
-  if (Array.isArray(saved?.entries)) {
-    historyEntries = saved.entries;
-    conversation = historyEntries[saved.active] || conversation;
-    experimentMode.value = conversation.mode || "simulation";
-  }
-} catch {}
+  const saved = ChatHistory.load(localStorage, sessionStorage);
+  historyEntries = saved.entries;
+  conversation = saved.active || ChatHistory.create(sessionStorage.getItem("ramman.mode.v2") || "simulation");
+  experimentMode.value = conversation.mode;
+} catch { storageWarning(); }
 
-const translate = text => language === "hy" ? (armenian[text] || text) : text;
 const isSimulation = () => experimentMode.value === "simulation";
 const isPrinter = () => experimentMode.value === "printer";
-const isAwaiting = () => conversation.phase === "awaiting" && conversation.mode === experimentMode.value;
+const isAwaiting = () => conversation.phase === "awaiting";
 const simulationOnly = () => Boolean(serviceConfig?.simulation_only);
+const isSending = (thread = conversation) => requests.has(thread.id) || deleting.has(thread.id);
 
-function saveHistory() {
+function saveThread(thread) {
+  if (!historyEntries.includes(thread)) return;
+  try { ChatHistory.save(localStorage, thread); } catch { storageWarning(); }
+}
+function rememberActive() {
   try {
-    sessionStorage.setItem("rammanWorkspace", JSON.stringify({
-      entries: historyEntries, active: historyEntries.indexOf(conversation)
-    }));
-  } catch {}
+    sessionStorage.setItem(ChatHistory.activeKey, conversation.turns.length ? conversation.id : "");
+    sessionStorage.setItem("ramman.mode.v2", conversation.mode);
+  } catch { storageWarning(); }
 }
 
-function historyIcon() {
+function node(tag, className, text) {
+  const result = document.createElement(tag);
+  if (className) result.className = className;
+  if (text !== undefined) result.textContent = text;
+  return result;
+}
+function control(label, handler, className = "button secondary") {
+  const result = node("button", className, translate(label));
+  result.type = "button";
+  result.addEventListener("click", handler);
+  return result;
+}
+function icon(name) {
   const namespace = "http://www.w3.org/2000/svg";
-  const icon = document.createElementNS(namespace, "svg");
+  const result = document.createElementNS(namespace, "svg");
   const use = document.createElementNS(namespace, "use");
-  icon.setAttribute("aria-hidden", "true");
-  use.setAttribute("href", "#i-chat");
-  icon.append(use);
-  return icon;
+  result.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "#i-" + name);
+  result.append(use);
+  return result;
+}
+function bottom() { main.scrollTop = main.scrollHeight; }
+
+function selectThread(thread) {
+  conversation = thread;
+  experimentMode.value = thread.mode;
+  chatInput.value = "";
+  el("live-confirmed").checked = false;
+  el("camera-panel").open = false;
+  setSidebar(false);
+  rememberActive();
+  renderWorkspace();
+  bottom();
 }
 
 function renderHistory() {
   el("history-empty").hidden = historyEntries.length > 0;
   el("history").replaceChildren(...historyEntries.map(entry => {
-    const button = document.createElement("button");
-    const label = document.createElement("span");
-    button.type = "button";
-    button.className = "history-item";
-    button.disabled = sending || isAwaiting();
+    const row = node("div", "history-row");
+    const button = control("", () => selectThread(entry), "history-item");
+    button.disabled = deleting.has(entry.id);
     button.setAttribute("aria-current", String(entry === conversation));
-    label.textContent = translate(entry.title);
-    button.append(historyIcon(), label);
-    button.addEventListener("click", () => {
-      conversation = entry;
-      restoreRunMode();
-      saveHistory();
-      setSidebar(false);
-      renderWorkspace();
-      main.scrollTop = 0;
-    });
-    return button;
+    button.append(icon("chat"), node("span", "", translate(entry.title)));
+    if (entry.phase === "awaiting") {
+      const indicator = node("span", "pending-marker", "●");
+      indicator.title = translate("Pending approval");
+      indicator.setAttribute("aria-label", translate("Pending approval"));
+      button.append(indicator);
+    }
+    const remove = control("", () => deleteThread(entry), "history-delete icon-button");
+    remove.setAttribute("aria-label", translate("Delete chat") + " · " + translate(entry.title));
+    remove.title = translate("Delete chat");
+    remove.disabled = deleting.has(entry.id);
+    remove.append(icon("trash"));
+    row.append(button, remove);
+    return row;
   }));
 }
 
-function restoreRunMode() {
-  const mode = conversation.mode || "simulation";
-  experimentMode.value = serviceConfig && mode !== "simulation" && !serviceConfig[`${mode}_available`]
-    ? "simulation" : mode;
-}
-
-function addTraceMessage({role, text}) {
-  const line = document.createElement("div");
-  const speaker = document.createElement("strong");
-  const body = document.createElement("p");
-  line.className = "chat-line";
-  speaker.textContent = translate(role);
-  body.textContent = text;
-  line.append(speaker, body);
-  chatLog.append(line);
-}
-
-function renderMeasurements() {
-  const measurement = conversation.simulation;
-  el("measurements-card").hidden = !measurement?.vessels?.length;
-  el("vessel-rows").replaceChildren();
-  if (!measurement?.vessels?.length) return;
-  const sorted = [...measurement.vessels].sort((first, second) => first.height_mm - second.height_mm);
-  for (const vessel of sorted) {
-    const row = document.createElement("tr");
-    const name = document.createElement("th");
-    name.scope = "row";
-    name.textContent = vessel.id;
-    if (vessel.id === measurement.selected_vessel) {
-      const tag = document.createElement("span");
-      tag.className = "vessel-tag";
-      tag.textContent = translate("Selected");
-      name.append(tag);
-      row.classList.add("selected");
-    }
-    row.append(name);
-    for (const value of [vessel.height_mm, vessel.x_mm, vessel.y_mm]) {
-      const cell = document.createElement("td");
-      cell.textContent = String(value);
-      row.append(cell);
-    }
-    el("vessel-rows").append(row);
+async function deleteThread(thread) {
+  if (deleting.has(thread.id)) return;
+  const prompt = translate("Delete this chat?") + " " + translate(thread.title) + "\n" +
+    translate("Any pending approval in this chat will be cancelled.");
+  if (!window.confirm(prompt)) return;
+  deleting.add(thread.id);
+  renderWorkspace();
+  try {
+    // A preview may have reached the server before its reply reached this tab.
+    // Resolve any in-flight submission, then cancel its server-side owner.
+    await requests.get(thread.id)?.done;
+    await postExperiment("/experiment/delete-thread", {thread_id: thread.id, run_id: thread.runId, mode: thread.mode});
+    await deleteStereoCaptures(thread.id);
+    const next = ChatHistory.remove(localStorage, historyEntries, thread);
+    if (conversation === thread) selectThread(next || ChatHistory.create(thread.mode));
+  } catch (error) {
+    notice(translate("Delete failed") + " · " + error.message);
+  } finally {
+    deleting.delete(thread.id);
+    renderWorkspace();
   }
 }
 
+function measurementTable(measurement) {
+  const card = node("section", "card");
+  card.append(node("h3", "card-heading", translate("Vessels by measured height")));
+  const body = node("div", "card-body measurement-body");
+  const table = node("table");
+  const head = table.createTHead().insertRow();
+  for (const label of ["Vessel", "Height (mm)", "X (mm)", "Y (mm)"]) {
+    const cell = node("th", "", translate(label));
+    cell.scope = "col";
+    head.append(cell);
+  }
+  const rows = table.createTBody();
+  const sorted = [...measurement.vessels].sort((a, b) => a.height_mm - b.height_mm);
+  for (const vessel of sorted) {
+    const row = rows.insertRow();
+    const name = node("th", "", vessel.id);
+    name.scope = "row";
+    if (vessel.id === measurement.selected_vessel) {
+      name.append(node("span", "vessel-tag", translate("Selected")));
+      row.className = "selected";
+    }
+    row.append(name);
+    for (const value of [vessel.height_mm, vessel.x_mm, vessel.y_mm]) row.insertCell().textContent = value;
+  }
+  body.append(table);
+  card.append(body);
+  return card;
+}
+
+function approvalCard(thread) {
+  const printer = thread.mode === "printer";
+  const card = node("section", "card");
+  card.id = "position-check";
+  const stage = thread.loopStage;
+  const loopHeadings = {approach: "Review approach to cylinder", pulse: "Review pump pulse", home: "Review return home"};
+  const heading = node("h3", "card-heading", translate(loopHeadings[stage] || (printer ? "Review the move" : "Review the head position")));
+  heading.append(node("span", "card-meta", translate("Approval required")));
+  const body = node("div", "card-body");
+  if (stage !== "pulse") body.append(node("p", "", translate(printer ? "Confirm only after checking that the full path is clear."
+    : thread.mode === "simulation" ? "Approve one simulated 0.5-second pump pulse." : "Confirm the head position to run one water pulse.")));
+  const stale = stage && (!thread.loopCaptureId || currentStereo(thread.id)?.id !== thread.loopCaptureId);
+  if (stale) body.append(node("p", "response-error", translate("The capture for this loop is no longer current. Cancel this run and take a fresh pair.")));
+  let check;
+  if (!stale && (stage === "approach" || stage === "pulse")) {
+    check = document.createElement("input");
+    check.type = "checkbox";
+    const label = node("label", "check-label");
+    label.append(check, node("span", "", translate(stage === "approach"
+      ? "I verified that the pump outlet is at the calibrated nozzle tip."
+      : "I verified that the outlet is over an open receiver and a 0.5-second pulse is appropriate.")));
+    body.append(label);
+  }
+  const actions = node("div", "actions");
+  const approveLabel = printer && stage !== "pulse" ? "Approve move" : "Approve pulse";
+  const approveCommand = stage === "pulse" ? "approve loop pulse" : approveLabel.toLowerCase();
+  const approve = control(approveLabel, () => {
+    const evidence = {};
+    if (check) {
+      if (!check.checked) return;
+      evidence[stage === "pulse" ? "open_receiver_aligned" : "outlet_at_nozzle_tip"] = true;
+    }
+    sendExperiment(approveCommand, approveLabel, null, evidence);
+  }, "button primary");
+  approve.id = "approve-position";
+  const cancel = control("Cancel", () => sendExperiment(printer ? "cancel" : "no", "Cancel command"));
+  cancel.id = "reject-position";
+  cancel.disabled = isSending(thread);
+  approve.disabled = cancel.disabled || Boolean(check) || Boolean(stale);
+  if (check) check.onchange = () => { approve.disabled = isSending(thread) || !check.checked; };
+  actions.append(approve, cancel);
+  body.append(actions);
+  card.append(heading, body);
+  return card;
+}
+
+function renderTurn(thread, turn) {
+  const section = node("article", "chat-turn");
+  if (turn.label) section.append(node("p", "user-message", translate(turn.label)));
+  const response = node("div", "assistant-turn");
+  const avatar = node("span", "assistant-avatar");
+  avatar.append(icon("optic"));
+  response.append(avatar, node("strong", "assistant-name", "Lab Agents"));
+  let log;
+  turn.messages.forEach((message, index) => {
+    if (index === turn.messages.length - 1 || message.role === "Lab assistant" || message.role === "Camera") {
+      log = null;
+      response.append(node("p", "response-text", translate(message.text)));
+    } else {
+      if (!log) {
+        log = node("details", "activity-trace");
+        log.append(node("summary", "", translate("Device activity")));
+        response.append(log);
+      }
+      const line = node("div", "chat-line");
+      line.append(node("strong", "", translate(message.role)), node("p", "", translate(message.text)));
+      log.append(line);
+    }
+  });
+  if (turn.observedAt) {
+    const observed = new Date(turn.observedAt);
+    if (Number.isFinite(observed.getTime())) {
+      const readingTime = node("time", "card-meta");
+      readingTime.dateTime = turn.observedAt;
+      const when = observed.toLocaleString(language === "hy" ? "hy-AM" : "en", {dateStyle: "medium", timeStyle: "medium"});
+      readingTime.textContent = (language === "hy" ? "Չափման ժամանակը՝ " : "Read at ") + when;
+      response.append(readingTime);
+    }
+  }
+  if (turn.capture) {
+    response.append(renderStereoCapture(turn.capture, {threadId: thread.id, onPick: () => saveThread(thread),
+      onChange: () => { saveThread(thread); if (conversation === thread) renderWorkspace(); },
+      measure: () => sendExperiment("measure selected point"),
+      analyze: () => sendExperiment("analyze captured pair")}));
+    if (thread.mode === "printer" && currentStereo(thread.id) === turn.capture && turn.capture.cylinderPoint && !isAwaiting()) {
+      const approach = control("Preview approach to cylinder", () => sendExperiment("move to it", "Preview approach to cylinder"));
+      approach.disabled = isSending(thread);
+      response.append(approach);
+    }
+  }
+  if (turn.simulation?.vessels?.length) response.append(measurementTable(turn.simulation));
+  if (thread.approvalTurnId === turn.id && thread.phase === "awaiting") response.append(approvalCard(thread));
+  if (turn.status === "pending") {
+    if (requests.get(thread.id)?.turn === turn || pumpOffTurn === turn) {
+      response.append(node("p", "pending-response", translate("Working…")));
+    } else {
+      response.append(node("p", "response-error", translate("The page reloaded before the reply arrived.")));
+      if (isDeviceCommand(turn.command)) response.append(node("p", "response-text", translate("Review device status before submitting another command.")));
+    }
+  }
+  if (turn.error) response.append(node("p", "response-error", turn.error));
+  if (turn.retryable || (turn.status === "pending" && requests.get(thread.id)?.turn !== turn && pumpOffTurn !== turn && !isDeviceCommand(turn.command))) {
+    const retry = control("Retry chat reply", () => sendExperiment(turn.command, turn.label, turn));
+    retry.disabled = isSending(thread);
+    response.append(retry);
+  }
+  section.append(response);
+  return section;
+}
+
 function renderWorkspace() {
+  const sending = isSending();
   const awaiting = isAwaiting();
   const simulation = isSimulation();
   const printer = isPrinter();
-  const hasConversation = Boolean(conversation.title);
-  const locked = sending || awaiting;
+  const hasConversation = conversation.turns.length > 0;
   el("simulated-starters").hidden = !simulation;
-  el("live-controls").hidden = experimentMode.value !== "live" || !serviceConfig?.live_available;
+  el("live-controls").hidden = experimentMode.value !== "live" || !serviceConfig?.live_available || (hasConversation && awaiting);
   el("printer-controls").hidden = !printer || hasConversation;
-  el("camera-panel").hidden = simulationOnly() || (experimentMode.value !== "live" && !el("camera-panel").open);
+  el("camera-panel").hidden = simulationOnly() || (!el("camera-panel").open && experimentMode.value !== "live");
   el("empty-state").hidden = hasConversation || !simulation;
   el("conversation").hidden = !hasConversation;
-  el("conversation-title").textContent = translate(conversation.title);
   el("mode-text").textContent = translate(printer ? "Printer control" : simulation ? "Synthetic simulation" : "Live hardware");
-  el("composer-hint").textContent = translate(printer ? "Try status or move X Y Z [SPEED]" : "Try start demo or status");
+  el("composer-hint").textContent = translate(serviceConfig?.assistant_engine ? "Chat with the lab assistant or enter a command"
+    : printer ? "Try detect object, move home, or status" : "Try start demo or status");
   el("assistant-description").textContent = translate(printer
     ? "Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed."
     : "Start the water demo or check the run from here.");
   el("assistant-start").hidden = printer;
   el("experiment-records").hidden = printer;
-  el("composer-reminder").textContent = translate(printer
-    ? "Review the path before moving." : "Review the head position before pumping.");
+  el("composer-reminder").textContent = translate(printer ? "Review the path before moving." : "Review the head position before pumping.");
   el("stop-run").hidden = !simulation;
   el("stop-run").disabled = !awaiting || sending;
   el("stop-run").setAttribute("aria-label", translate("Stop simulation"));
   el("pump-off").setAttribute("aria-label", translate("Pump off"));
-  el("run-phase").textContent = translate(sending ? "Working…" : phases[conversation.phase] || conversation.phase);
-  el("position-check").hidden = !awaiting;
-  el("approval-heading").textContent = translate(printer ? "Review the move" : "Review the head position");
-  el("approve-position").textContent = translate(printer ? "Approve move" : "Approve pulse");
-  el("approve-position").disabled = sending;
-  el("reject-position").disabled = sending;
   el("send").disabled = sending;
-  el("new-chat").disabled = locked;
-  el("start-live").disabled = locked || !el("live-confirmed").checked;
-  experimentMode.disabled = locked;
-  simulationLayout.disabled = locked;
+  el("pump-off").hidden = !(pumpNeedsOff || printer);
+  el("start-live").disabled = sending || awaiting || !el("live-confirmed").checked;
+  simulationLayout.disabled = sending || awaiting;
   el("simulation-controls").hidden = !simulation;
   el("mode-setting").hidden = simulationOnly();
   el("open-cameras").hidden = simulationOnly() || !serviceConfig;
   el("experiment-engine").textContent = serviceConfig
-    ? (simulation ? translate("Scientist") + " · " + serviceConfig.scientist_engine
+    ? (serviceConfig.assistant_engine ? translate("Lab assistant") + " · " + serviceConfig.assistant_engine
+      : simulation ? translate("Scientist") + " · " + serviceConfig.scientist_engine
       : (!printer && serviceConfig.groq_model ? "Groq · " + serviceConfig.groq_model : translate("Local command mode")))
     : "";
   const availability = serviceUnavailable ? translate("Experiment service unavailable.") :
@@ -255,28 +458,14 @@ function renderWorkspace() {
   for (const button of document.querySelectorAll("[data-start-layout], [data-command]")) {
     button.disabled = sending || (awaiting && (button.dataset.startLayout || button.dataset.command === "start demo"));
   }
-
-  chatLog.replaceChildren();
-  conversation.messages.forEach(addTraceMessage);
-  el("run-summary").textContent = translate(conversation.summary);
-  renderMeasurements();
-  const target = conversation.simulation?.target_mm;
-  const selected = conversation.simulation?.selected_vessel;
-  const position = selected && target?.length === 3
-    ? `${translate("Vessel")} ${selected} · X ${target[0]}, Y ${target[1]}, Z ${target[2]} ${language === "hy" ? "մմ" : "mm"}. `
-    : "";
-  el("approval-detail").textContent = printer
-    ? `${conversation.motion || ""} ${translate("Confirm only after checking that the full path is clear.")}`
-    : position + translate(simulation
-      ? "Approve one simulated 0.5-second pump pulse."
-      : "Confirm the head position to run one water pulse.");
+  chatLog.replaceChildren(...conversation.turns.map(turn => renderTurn(conversation, turn)));
   renderHistory();
 }
 
 function applyLanguage() {
   root.lang = language;
   for (const element of document.querySelectorAll("[data-label]")) {
-    element.textContent = translate(element.dataset.label);
+    element.textContent = [element.dataset.label, element.dataset.detail].filter(Boolean).map(translate).join(" ");
   }
   const switcher = el("language-toggle");
   switcher.textContent = language === "hy" ? "English" : "Հայերեն";
@@ -323,13 +512,13 @@ function openCameras() {
   panel.scrollIntoView({block: "nearest"});
 }
 
-function frameBase64(canvas) {
-  return png(canvas).then(blob => new Promise((resolve, reject) => {
+function frameBase64(blob) {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result.split(",", 2)[1]);
     reader.onerror = () => reject(new Error("Could not read the captured frame."));
     reader.readAsDataURL(blob);
-  }));
+  });
 }
 
 async function demoFrames() {
@@ -343,7 +532,7 @@ async function demoFrames() {
     canvas.width = 1024;
     canvas.height = 576;
     drawExposure(canvas, videos[side], 1);
-    return frameBase64(canvas);
+    return png(canvas).then(frameBase64);
   });
   return Promise.all(frames);
 }
@@ -353,136 +542,239 @@ async function postExperiment(path, request) {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(request)
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "Experiment request failed.");
+  if (!response.ok) {
+    const error = new Error(result.error || "Experiment request failed.");
+    error.retryable = result.retryable === true;
+    throw error;
+  }
   return result;
 }
 
-function setPumpSession(token, message = "") {
+function pumpDisplay(token, message = "", needsOff = false) {
   pumpToken = token;
-  el("pump-off").hidden = !token;
+  pumpNeedsOff = Boolean(token || needsOff);
+  el("pump-off").hidden = !(pumpNeedsOff || isPrinter());
   el("pump-status").hidden = !(token || message);
   el("pump-status").textContent = translate(token ? "Manual pump active" : message);
   if (token) setTimeout(() => pumpHeartbeat(token), 500);
 }
-
 async function pumpHeartbeat(token) {
   if (pumpToken !== token) return;
   try {
     const result = await postExperiment("/experiment/pump-keepalive", {token});
+    if (pumpToken !== token) return;
     if (result.active) {
-      if (pumpToken === token) setTimeout(() => pumpHeartbeat(token), 500);
+      setTimeout(() => pumpHeartbeat(token), 500);
       return;
     }
   } catch {}
-  if (pumpToken === token) setPumpSession(null, "Pump connection lost. Use pump off to confirm the output state.");
+  if (pumpToken === token) pumpDisplay(null, "Pump connection lost. Use pump off to confirm the output state.", true);
 }
-
 async function stopManualPump() {
-  if (!pumpToken) return;
-  setPumpSession(null);
+  if (pumpOffTurn) return;
+  const thread = conversation;
+  const turn = ChatHistory.createTurn("pump off", "Pump off");
+  registerThread(thread, turn);
+  pumpOffTurn = turn;
+  ++pumpEpoch;
+  pumpDisplay(null, "Working…", true);
+  saveThread(thread);
+  renderWorkspace();
+  bottom();
   try {
-    const result = await postExperiment("/experiment/chat", {text: "pump off", mode: "printer"});
-    if (!pumpToken) setPumpSession(null, result.messages.at(-1).text);
+    const result = await postExperiment("/experiment/chat", {text: "pump off", mode: "printer", thread_id: thread.id});
+    turn.messages = result.messages;
+    turn.status = "done";
+    pumpDisplay(null, result.messages.at(-1).text, result.phase === "failed");
   } catch (error) {
-    if (!pumpToken) setPumpSession(null, error.message);
+    turn.error = error.message;
+    turn.status = "failed";
+    pumpDisplay(null, error.message, true);
+  } finally {
+    pumpOffTurn = null;
+    saveThread(thread);
+    if (thread === conversation) renderWorkspace();
   }
 }
 
-async function sendExperiment(text, label = text) {
-  if (sending || !text) return;
-  const mode = experimentMode.value;
-  const intent = text.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
-  const starting = mode === "printer" ? /^move\s/i.test(text) : startCommands.includes(intent);
-  const cameraCommand = mode === "printer" && ["camera", "connect cameras", "capture pair"].includes(intent);
-  if (mode === "printer" && /^pump\s+off$/i.test(text)) setPumpSession(null);
-  if (isAwaiting() && starting) return;
-  if (!conversation.title) {
-    historyEntries.unshift(conversation);
-    historyEntries = historyEntries.slice(0, 20);
+const cameraActions = new Set(["camera", "connect cameras", "capture pair", "detect object", "measure point", "analyze captured pair"]);
+function localCameraAction(text) {
+  const clean = text.trim().toLowerCase().replace(/\s+/g, " ");
+  if (cameraActions.has(clean)) return clean;
+  if (clean === "measure selected point") return "measure point";
+  if (["detect the object", "find object", "find the object"].includes(clean)) return "detect object";
+  return null;
+}
+function loopCommand(text) {
+  const phrase = text.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.!։]$/, "");
+  if (["run cylinder loop", "start cylinder loop", "գործարկել գլանի ցիկլը", "սկսել գլանի ցիկլը"].includes(phrase)) return "run cylinder loop";
+  if (["move to it", "move to the cap", "մոտեցիր գլանին", "մոտեցիր կափարիչին"].includes(phrase)) return "move to it";
+  return null;
+}
+function isDeviceCommand(text) {
+  return Boolean(loopCommand(text)) || /^(?:pump|move|preview|approve|cancel|yes|no|start|run demo|status|position|camera|capture|detect|measure|analyze|connect cameras)\b/i.test(text);
+}
+
+function registerThread(thread, turn) {
+  if (!thread.turns.length) {
+    thread.title = ChatHistory.titleFor(turn.label, thread.mode);
+    historyEntries.unshift(thread);
   }
+  thread.turns.push(turn);
+  if (conversation === thread) rememberActive();
+}
 
-  if (!conversation.title || starting) conversation.title = label;
-  if (mode === "printer") conversation.mode = mode;
-  conversation.messages.push({role: "You", text: label});
-  conversation.summary = "Waiting for the experiment response…";
-  if (starting) conversation.simulation = null;
-  sending = true;
-  setMascot(false);
-  renderWorkspace();
-  main.scrollTop = 0;
+async function cameraReply(action, thread, turn) {
+  if (!cameraActions.has(action)) throw new Error("Unknown camera action.");
+  if (deleting.has(thread.id) || conversation !== thread) throw new Error("Return to the originating chat and submit the camera request again.");
+  if (action === "camera" || action === "connect cameras") openCameras();
+  const message = await runStereoAction(action, {
+    threadId: thread.id,
+    attach: capture => {
+      turn.capture = capture;
+      saveThread(thread);
+      if (conversation === thread) { renderWorkspace(); bottom(); }
+    },
+    onChange: () => {
+      saveThread(thread);
+      if (conversation === thread) renderWorkspace();
+    }
+  });
+  turn.messages = [{role: "Camera", text: message}];
+}
 
+async function performTurn(thread, turn, chatOnly, approvalEvidence) {
+  const mode = thread.mode;
+  const text = turn.command;
+  const activationEpoch = pumpEpoch;
+  const normalized = text.trim().toLowerCase().replace(/\s+/g, " ");
   try {
-    if (cameraCommand) {
-      openCameras();
-      if (intent === "connect cameras") await connect();
-      const message = intent === "capture pair" ? await capture()
-        : intent === "connect cameras" ? el("status").textContent
-        : "Camera panel opened. Use connect cameras or capture pair.";
-      conversation.messages.push({role: "Camera", text: message});
-      conversation.summary = message;
-      return;
+    const camera = !chatOnly && (mode === "printer" || mode === "live" || (!simulationOnly() && normalized === "capture pair"))
+      && localCameraAction(text);
+    if (camera) {
+      await cameraReply(camera, thread, turn);
+    } else {
+      const loop = !chatOnly && mode === "printer" && loopCommand(text);
+      if (loop) {
+        if (thread.phase === "awaiting") throw new Error(translate("Review or cancel the pending action before starting another loop."));
+        if (loop === "run cylinder loop") await cameraReply("detect object", thread, turn);
+        if (conversation !== thread || deleting.has(thread.id)) throw new Error(translate("Return to the capture chat to preview the approach."));
+        const capture = currentStereo(thread.id);
+        if (!capture?.cylinderPoint || !capture.verified || capture.poseError) {
+          const reason = capture?.poseError || capture?.referenceNote || "";
+          throw new Error(loop === "run cylinder loop" ? translate("Loop stopped before the approach preview.")
+            : [translate("Detect the cylinder in a fresh pair to measure its printer XYZ."), reason].filter(Boolean).join(" "));
+        }
+      }
+      const request = {text: loop || text, mode, run_id: thread.runId, thread_id: thread.id,
+        history: ChatHistory.context(thread, turn), language, has_selection: hasStereoSelection(thread.id), ...approvalEvidence};
+      if (chatOnly) request.chat_only = true;
+      if (mode === "printer" && (loop || /^move to point\b/.test(normalized) ||
+          ["approve move", "approve loop pulse"].includes(normalized))) {
+        Object.assign(request, stereoMoveContext(thread.id));
+      }
+      if (mode === "simulation") request.layout = simulationLayout.value;
+      if (!chatOnly && mode === "live" && startCommands.includes(normalized)) {
+        if (!el("live-confirmed").checked) throw new Error("Check the live setup before starting.");
+        request.verified_setup = true;
+        el("live-confirmed").checked = false;
+        request.frames = await demoFrames();
+      }
+      if (!chatOnly && mode === "printer" && normalized === "pump off") {
+        ++pumpEpoch;
+        pumpDisplay(null, "Working…", true);
+      }
+      const result = await postExperiment("/experiment/chat", request);
+      if (result.client_action) {
+        if (chatOnly) throw new Error("A chat retry can only return a text reply.");
+        await cameraReply(result.client_action, thread, turn);
+      } else {
+        turn.messages.push(...(result.messages || []));
+        if (result.observed_at) turn.observedAt = result.observed_at;
+        if (result.pump_token && activationEpoch === pumpEpoch) pumpDisplay(result.pump_token);
+        if (!chatOnly && normalized === "pump off") pumpDisplay(null, turn.messages.at(-1)?.text, result.phase === "failed");
+        // A plain assistant reply has no run. It cannot clear, create or move an approval.
+        if (result.run_id) {
+          const newRun = result.run_id !== thread.runId;
+          thread.runId = result.run_id;
+          thread.phase = result.phase;
+          thread.loopStage = result.phase === "awaiting" ? (result.loop_stage || (newRun ? null : thread.loopStage)) : null;
+          if (thread.loopStage && newRun) thread.loopCaptureId = request.capture_id;
+          if (!thread.loopStage) thread.loopCaptureId = null;
+          if (result.phase === "awaiting" && (!thread.approvalTurnId || newRun)) {
+            thread.approvalTurnId = turn.id;
+            turn.preview = true;
+          } else if (result.phase !== "awaiting") {
+            thread.approvalTurnId = null;
+          }
+          if (result.simulation && (newRun || startCommands.includes(normalized))) turn.simulation = result.simulation;
+        }
+      }
     }
-    const request = {text, mode, run_id: conversation.runId};
-    if (mode === "simulation") request.layout = simulationLayout.value;
-    if (mode === "live" && starting) {
-      if (!el("live-confirmed").checked) throw new Error("Check the live setup before starting.");
-      request.verified_setup = true;
-      request.frames = await demoFrames();
-      el("live-confirmed").checked = false;
-    }
-
-    const result = await postExperiment("/experiment/chat", request);
-    if (result.pump_token) setPumpSession(result.pump_token);
-    conversation.messages.push(...result.messages);
-    if (!conversation.runId || starting || conversation.runId === result.run_id) {
-      conversation.runId = result.run_id;
-      conversation.mode = result.mode || (mode === "printer" || result.run_id ? mode : null);
-      conversation.phase = result.phase;
-      conversation.simulation = result.simulation || conversation.simulation;
-      conversation.motion = result.motion || null;
-    }
-    const selected = result.messages.find(entry => entry.role.startsWith("Scientist"));
-    const last = result.messages.at(-1)?.text || "";
-    conversation.summary = starting && result.phase === "awaiting" && selected ? selected.text : last;
+    turn.status = "done";
   } catch (error) {
-    if (error.message.startsWith("There is no matching ")) {
-      conversation.runId = null;
-      conversation.phase = "idle";
+    turn.error = error.message;
+    turn.status = "failed";
+    turn.retryable = error.retryable === true || (error.retryable === undefined && !turn.capture && !isDeviceCommand(text));
+    if (/^There is no matching /.test(error.message) && ["cancel", "approve move", "approve loop pulse", "yes", "no"].includes(normalized)) {
+      thread.approvalTurnId = null;
+      thread.phase = "idle";
     }
-    conversation.messages.push({role: "Coordinator", text: error.message});
-    conversation.summary = error.message;
   } finally {
-    sending = false;
-    renderWorkspace();
-    saveHistory();
-    if (isAwaiting() && starting) {
-      el("position-check").scrollIntoView({block: "nearest"});
-    }
+    requests.delete(thread.id);
+    saveThread(thread);
+    if (conversation === thread) { renderWorkspace(); bottom(); }
+    else renderHistory();
   }
+}
+
+function sendExperiment(text, label = text, retryTurn = null, approvalEvidence = {}) {
+  if (!text || isSending()) return;
+  const thread = conversation;
+  const turn = retryTurn || ChatHistory.createTurn(text, label);
+  if (!retryTurn) registerThread(thread, turn);
+  else {
+    turn.status = "pending";
+    turn.retryable = false;
+    delete turn.error;
+  }
+  saveThread(thread);
+  const pending = {turn};
+  requests.set(thread.id, pending);
+  setMascot(false);
+  el("camera-panel").open = false;
+  renderWorkspace();
+  bottom();
+  pending.done = performTurn(thread, turn, Boolean(retryTurn), approvalEvidence);
+  return pending.done;
 }
 
 function newChat() {
-  if (sending || isAwaiting()) return;
-  conversation = newConversation();
-  chatInput.value = "";
-  el("activity-trace").open = false;
-  setSidebar(false);
-  renderWorkspace();
-  saveHistory();
+  selectThread(ChatHistory.create(experimentMode.value));
   chatInput.focus();
 }
 
-el("approve-position").addEventListener("click", () => sendExperiment(
-  isPrinter() ? "approve move" : "yes", isPrinter() ? "Approve move" : "Approve pulse"));
-el("reject-position").addEventListener("click", () => sendExperiment(isPrinter() ? "cancel" : "no", "Cancel command"));
+window.addEventListener("stereo-state-change", renderWorkspace);
+window.addEventListener("storage", event => {
+  if (event.storageArea !== localStorage || !event.key?.startsWith(ChatHistory.deletedPrefix) || !event.newValue) return;
+  const id = event.key.slice(ChatHistory.deletedPrefix.length);
+  const thread = historyEntries.find(entry => entry.id === id);
+  if (!thread) return;
+  const next = ChatHistory.remove(localStorage, historyEntries, thread);
+  if (thread === conversation) selectThread(next || ChatHistory.create(thread.mode));
+  else renderHistory();
+  // Another tab may still be encoding this thread's original frames.
+  Promise.resolve(requests.get(id)?.done).then(() => deleteStereoCaptures(id)).catch(error => notice(error.message));
+});
 el("stop-run").addEventListener("click", () => sendExperiment("no", "Stop simulation"));
 el("pump-off").addEventListener("click", stopManualPump);
+el("capture").addEventListener("click", () => sendExperiment("capture pair", "Capture pair"));
 el("start-live").addEventListener("click", () => sendExperiment("start demo", "Start live demo"));
 el("live-confirmed").addEventListener("change", renderWorkspace);
 el("chat-form").addEventListener("submit", event => {
   event.preventDefault();
   const text = chatInput.value.trim();
-  if (sending || !text) return;
+  if (isSending() || !text) return;
   chatInput.value = "";
   sendExperiment(text);
 });
@@ -496,13 +788,13 @@ for (const starter of document.querySelectorAll("[data-start-layout]")) {
 }
 for (const button of document.querySelectorAll("[data-command]")) {
   button.addEventListener("click", () => {
-    const label = button.dataset.command === "status" ? "Check status" : "Start demo";
+    const label = button.dataset.label || (button.dataset.command === "status" ? "Check status" : "Start demo");
     sendExperiment(button.dataset.command, label);
   });
 }
 
 experimentMode.addEventListener("change", () => {
-  if (conversation.mode && conversation.mode !== experimentMode.value) newChat();
+  if (conversation.mode !== experimentMode.value) newChat();
   if (experimentMode.value !== "live") {
     el("camera-panel").open = false;
   } else if (el("camera-resolution").value !== "calibrated") {
@@ -510,7 +802,7 @@ experimentMode.addEventListener("change", () => {
     if (sides.some(live)) connect();
   }
   renderWorkspace();
-  if (experimentMode.value === "live") openCameras();
+
 });
 el("open-cameras").addEventListener("click", openCameras);
 el("theme-toggle").addEventListener("click", () => {
@@ -548,7 +840,7 @@ fetch("/experiment/status").then(response => {
   serviceConfig = config;
   experimentMode.querySelector('[value="printer"]').disabled = !config.printer_available;
   experimentMode.querySelector('[value="live"]').disabled = !config.live_available;
-  restoreRunMode();
+  experimentMode.value = conversation.mode;
   renderWorkspace();
 }).catch(() => {
   serviceUnavailable = true;

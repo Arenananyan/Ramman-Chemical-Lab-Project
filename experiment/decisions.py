@@ -11,7 +11,7 @@ def decision_schema(properties):
     }
 
 
-def parse_decision(content, properties):
+def parse_decision(content, properties, *, message_limit=600):
     decision = json.loads(content)
     if not isinstance(decision, dict) or decision.keys() != properties.keys():
         raise ValueError("Unexpected decision fields.")
@@ -22,5 +22,5 @@ def parse_decision(content, properties):
     message = decision["message"].strip()
     if not message:
         raise ValueError("The decision requires a message.")
-    decision["message"] = message[:600]
+    decision["message"] = message[:message_limit]
     return decision

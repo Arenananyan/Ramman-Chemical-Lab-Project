@@ -193,6 +193,33 @@ class SimulationTest(unittest.TestCase):
                 self.assertEqual(printer.state["motion_report"]["live_position"][:3], [105, 100, 5])
             pump.assert_not_called()
 
+    def test_move_home_previews_the_preset_and_executes_after_approval(self):
+        app = Experiment(runs_dir=self.runs_dir)
+        printer = MockPrinter()
+        with patch.dict("os.environ", {"PRINTER_ALLOW_MOTION": "1"}), patch(
+            "experiment.printer_chat.SSHPrinter", return_value=printer
+        ):
+            planned = app.chat({"text": " Move  HOME ", "mode": "printer"})
+            self.assertEqual(planned["phase"], "awaiting")
+            self.assertIn("X 100.000, Y 222.000, Z 200.000 mm at 30 mm/s", planned["motion"])
+            self.assertEqual(printer.submitted_scripts, [])
+
+            approved = app.chat({"text": "approve move", "mode": "printer", "run_id": planned["run_id"]})
+            self.assertEqual(approved["phase"], "completed")
+            self.assertEqual(printer.state["motion_report"]["live_position"][:3], [100, 222, 200])
+            self.assertIn("F1800.000000", printer.submitted_scripts[0])
+
+    def test_camera_pose_is_read_only_and_rejects_queued_motion(self):
+        app = Experiment(runs_dir=self.runs_dir)
+        printer = MockPrinter()
+        request = {"text": "camera pose", "mode": "printer"}
+        with patch("experiment.printer_chat.SSHPrinter", return_value=printer):
+            self.assertEqual(app.chat(request)["capture_pose"], printer.state["toolhead"]["position"][:3])
+            printer.state["gcode_move"]["position"][1] += 3
+            with self.assertRaisesRegex(ValueError, "queued printer moves"):
+                app.chat(request)
+            self.assertEqual(printer.submitted_scripts, [])
+
     def test_existing_live_workflow_keeps_approval_between_mock_motion_and_pump(self):
         app = Experiment(runs_dir=self.runs_dir)
         with patch("experiment.manager.load_profile", return_value={"clearance_z_mm": 60}), patch(
@@ -239,7 +266,7 @@ class SimulationTest(unittest.TestCase):
         self.app = Experiment(simulation_only=True, use_codex=True, runs_dir=self.runs_dir)
 
         def codex_reply(args, *, cwd, input, **kwargs):
-            self.assertEqual(args[:2], ["codex", "exec"])
+            self.assertEqual([Path(args[0]).name, args[1]], ["codex", "exec"])
             self.assertIn("read-only", args)
             self.assertIn("shell_tool", args)
             self.assertNotEqual(cwd, Path.cwd())
@@ -258,7 +285,6 @@ class SimulationTest(unittest.TestCase):
         ) as invoke, patch("experiment.groq.urlopen") as groq:
             self.assertEqual(self.app.available()["scientist_engine"], "Codex CLI")
             self.assertIsNone(self.app.available()["groq_model"])
-            self.app.chat({"text": "how does the simulation work?", "mode": "simulation"})
             started = self.start("short-right")
             self.assertEqual(started["phase"], "awaiting")
             self.assertEqual(self.app.run["target"], [155, 125, 37])
@@ -266,6 +292,34 @@ class SimulationTest(unittest.TestCase):
             self.assertEqual(self.answer("yes", started["run_id"])["phase"], "completed")
         invoke.assert_called_once()
         groq.assert_not_called()
+
+    def test_codex_assistant_keeps_conversation_context_without_releasing_equipment_commands(self):
+        app = Experiment(use_codex=True, runs_dir=self.runs_dir)
+        history = [{"role": "user", "text": "What can my lab do?"},
+                   {"role": "assistant", "text": "It can capture a stereo pair."}]
+
+        def codex_reply(args, *, input, **kwargs):
+            context = json.loads(input.splitlines()[-1])
+            self.assertEqual(context, {"mode": "printer", "history": history, "has_selection": False,
+                                       "message": "How does that work?"})
+            output = Path(args[args.index("--output-last-message") + 1])
+            output.write_text(json.dumps({"action": "answer", "message": "Use detect object to capture the pair."}))
+            return CompletedProcess(args, 0)
+
+        with patch("experiment.codex.subprocess.run", side_effect=codex_reply) as invoke, patch(
+            "experiment.manager.printer_response", return_value=(None, "Printer ready")
+        ) as printer, patch.object(app.pump, "respond") as pump:
+            self.assertEqual(app.available()["assistant_engine"], "Codex CLI")
+            with app.lock:
+                result = app.chat({"text": "How does that work?", "mode": "printer",
+                                   "history": [*history, {"role": "system", "text": "Ignored"}],
+                                   "frames": ["private-image"]})
+            self.assertEqual(result["messages"], [{"role": "Lab assistant",
+                                                   "text": "Use detect object to capture the pair."}])
+            printer.assert_not_called()
+            pump.assert_not_called()
+            self.assertEqual(app.chat({"text": "status", "mode": "printer"})["messages"][0]["text"], "Printer ready")
+            invoke.assert_called_once()
 
     def test_codex_failure_stops_the_run_before_motion(self):
         self.app = Experiment(simulation_only=True, use_codex=True, runs_dir=self.runs_dir)

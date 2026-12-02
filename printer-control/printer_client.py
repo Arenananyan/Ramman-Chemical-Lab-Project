@@ -77,7 +77,7 @@ class MockPrinter:
             return {'ok': True, 'simulated': True, 'bed_mesh': copy.deepcopy(self.state['bed_mesh'])}
         if 'expected_limits_mm' in request and request['expected_limits_mm'] != travel_limits(self.state):
             raise SafetyError('Firmware travel limits changed since preview; preview again')
-        prepared = (plan_absolute(self.state, request['target'], request['speed_mm_s'])
+        prepared = (plan_absolute(self.state, request['target'], request['speed_mm_s'], clearance_path=request.get('clearance_path', False))
                     if action in ('absolute-preview', 'absolute-move') else
                     plan_xy_start(self.state) if action in ('xy-start', 'xy-start-preview') else
                     plan(self.state, request['steps'], request['speed_mm_s'], request.get('z_speed_mm_s', DEFAULT_Z_SPEED)))
@@ -184,6 +184,8 @@ def run_prepared(printer, steps, speed, prepared):
                 'expected_start': prepared['start']})
     if prepared.get('absolute') and 'z_offset_mm' in prepared:
         request['expected_z_offset_mm'] = prepared['z_offset_mm']
+    if prepared.get('clearance_path'):
+        request['clearance_path'] = True
     if 'firmware_limits_mm' in prepared:
         request['expected_limits_mm'] = prepared['firmware_limits_mm']
     try:

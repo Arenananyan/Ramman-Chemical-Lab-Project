@@ -213,8 +213,8 @@ def absolute_target(target, limits=None):
     return requested, rounded
 
 
-def plan_absolute(state, target, speed):
-    """One straight XYZ move; all axes homed, no mesh or coordinate resets."""
+def plan_absolute(state, target, speed, *, clearance_path=False):
+    """An absolute target, optionally crossing the bed at the higher endpoint Z."""
     limits = travel_limits(state)
     requested, end = absolute_target(target, limits)
     speed = number(speed, 'Speed')
@@ -248,7 +248,8 @@ def plan_absolute(state, target, speed):
     for point in (requested, end):
         if any(not minimum[i] <= point[i] <= maximum[i] for i in range(3)):
             raise SafetyError('Target exceeds firmware travel limits')
-    coordinates = 'X%.3f Y%.3f' % (end[0], end[1])
+    xy_words = 'X%.3f Y%.3f' % (end[0], end[1])
+    coordinates = xy_words
     if moves_z:
         z_word = '%.9f' % (end[2] - z_offset) if z_offset else '%.3f' % end[2]
         emitted_z = float(z_word) + z_offset
@@ -256,19 +257,34 @@ def plan_absolute(state, target, speed):
             raise SafetyError('Offset-adjusted Z command does not match the validated machine target')
         coordinates += ' Z' + z_word
     distance = math.sqrt(sum((a - b) ** 2 for a, b in zip(start, end)))
+    targets = [end] if distance else []
+    lines = ['G1 %s F%.6f' % (coordinates, feed)] if distance else []
+    if clearance_path and moves_z:
+        z_line = 'G1 Z%s F%.6f' % (z_word, feed)
+        targets = [end]
+        lines = [z_line]
+        if start[:2] != end[:2]:
+            xy_line = 'G1 %s F%.6f' % (xy_words, feed)
+            # Settle at the corner before lowering or traversing at clearance.
+            if end[2] > start[2]:
+                targets.insert(0, [start[0], start[1], end[2]])
+                lines = [z_line, 'M400', xy_line]
+            else:
+                targets.insert(0, [end[0], end[1], start[2]])
+                lines = [xy_line, 'M400', z_line]
+        distance = abs(end[2] - start[2]) + math.hypot(end[0] - start[0], end[1] - start[1])
     nominal = distance / speed
-    timeout = 20 + nominal * 2 + (0.1 if distance else 0)
+    timeout = 20 + nominal * 2 + 0.1 * len(targets)
     if timeout > 300:
         raise SafetyError('Movement is too long/slow for the 300-second watchdog deadline')
-    targets = [end] if distance else []
-    return {'absolute': True, 'target': dict(zip(('x', 'y', 'z'), requested)),
+    return {'absolute': True, 'clearance_path': clearance_path, 'target': dict(zip(('x', 'y', 'z'), requested)),
             'start': start, 'end': end, 'targets': targets, 'bounds': limits['x'] + limits['y'],
             'z_bounds': limits['z'], 'firmware_limits_mm': limits,
             'z_range': [min(start[2], end[2]), max(start[2], end[2])],
             'moves_z': moves_z, 'speed_mm_s': speed, 'z_speed_mm_s': speed,
-            'step_speeds_mm_s': [speed] if distance else [], 'nominal_seconds': nominal,
+            'step_speeds_mm_s': [speed] * len(targets), 'nominal_seconds': nominal,
             'timeout': timeout, 'z_offset_mm': z_offset,
-            'script': ('G90\nG1 %s F%.6f\nM400' % (coordinates, feed)) if distance else ''}
+            'script': '\n'.join(['G90'] + lines + ['M400']) if distance else ''}
 
 
 def plan(state, steps, speed, z_speed=DEFAULT_Z_SPEED):

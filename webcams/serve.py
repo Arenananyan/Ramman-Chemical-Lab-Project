@@ -10,6 +10,7 @@ from threading import Lock
 WEB_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(WEB_ROOT.parent))
 from experiment.manager import Experiment
+from experiment.lab_assistant import ChatFailure
 
 EXPOSURE_SCRIPTS = {
     "darwin": WEB_ROOT.parent / "camera-exposure-macos.sh",
@@ -45,7 +46,7 @@ class WebcamHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
-        if self.path not in {"/camera-exposure", "/experiment/chat", "/experiment/pump-keepalive"}:
+        if self.path not in {"/camera-exposure", "/experiment/chat", "/experiment/pump-keepalive", "/experiment/delete-thread"}:
             self.send_error(404)
             return
         port = self.server.server_port
@@ -53,7 +54,7 @@ class WebcamHandler(SimpleHTTPRequestHandler):
         if self.headers.get("Origin") not in origins:
             self.send_error(403)
             return
-        if self.path in {"/experiment/chat", "/experiment/pump-keepalive"}:
+        if self.path in {"/experiment/chat", "/experiment/pump-keepalive", "/experiment/delete-thread"}:
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = 128 if self.path == "/experiment/pump-keepalive" else 12 * 1024 * 1024
@@ -67,8 +68,12 @@ class WebcamHandler(SimpleHTTPRequestHandler):
                     active = (isinstance(token, str) and not experiment.simulation_only
                               and experiment.pump.keepalive(token))
                     self.reply_json({"active": active})
+                elif self.path == "/experiment/delete-thread":
+                    self.reply_json(experiment.delete_thread(request))
                 else:
                     self.reply_json(experiment.chat(request))
+            except ChatFailure as error:
+                self.reply_json({"error": str(error), "retryable": True}, 503)
             except (ValueError, TypeError) as error:
                 self.reply_json({"error": str(error)}, 400)
             return
@@ -94,7 +99,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--simulation-only", action="store_true", help="Disable camera and live hardware controls")
     parser.add_argument("--scientist", choices=("auto", "codex"), default="auto",
-                        help="Use Codex CLI for the simulated decision, or Groq when configured")
+                        help="Use Codex CLI for lab chat and the simulated decision, or Groq when configured")
     args = parser.parse_args()
     experiment = Experiment(simulation_only=args.simulation_only, use_codex=args.scientist == "codex")
     with ThreadingHTTPServer(("127.0.0.1", args.port), WebcamHandler) as server:

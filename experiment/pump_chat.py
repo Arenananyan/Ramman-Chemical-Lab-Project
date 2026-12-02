@@ -38,6 +38,13 @@ class PumpChat:
         self.timer.daemon = True
         self.timer.start()
 
+    def stop_manual(self):
+        """Attempt OFF even on a lost lease and always release the serial port."""
+        try:
+            pump.stop(self.port)
+        finally:
+            self.forget_manual()
+
     def expire_manual(self, token):
         with self.lock:
             if self.port is None or token != self.token:
@@ -47,8 +54,7 @@ class PumpChat:
                 self.schedule_expiry(token, remaining)
             else:
                 with suppress(OSError, pump.PumpError):
-                    pump.stop(self.port)
-                self.forget_manual()
+                    self.stop_manual()
 
     def respond(self, words):
         device = os.environ.get("PUMP_PORT")
@@ -63,17 +69,23 @@ class PumpChat:
     def run(self, words, device):
         if words == ["pump", "off"]:
             if self.port is not None:
-                try:
-                    pump.stop(self.port)
-                finally:
-                    self.forget_manual()
+                self.stop_manual()
             else:
                 with pump.open_pump(device) as port:
                     pump.stop(port)
             return "Arduino confirmed pump output OFF.", None
 
         if self.port is not None and time.monotonic() >= self.expires:
-            self.forget_manual()
+            self.stop_manual()
+        if words == ["pump", "firmware"]:
+            if self.port is not None:
+                version = pump.firmware(self.port)
+            else:
+                with pump.open_pump(device) as port:
+                    version = pump.firmware(port)
+            manual = ("Manual ON requires V2." if version == "PUMP V1"
+                      else "Manual ON is available with a 2-second board keepalive timeout.")
+            return f"Arduino reports {version}. OFF and timed pulses (0.1–2.0 s) are available. {manual}", None
         if self.port is not None:
             raise ValueError("Use pump off to end the manual run before starting another pump command.")
 
@@ -101,7 +113,7 @@ class PumpChat:
                 pump.pulse(port, duration)
             return f"{duration:g}-second pulse completed. Arduino reports pump output OFF.", None
 
-        raise ValueError("Use pump on, pump off, or pump pulse SECONDS.")
+        raise ValueError("Use pump firmware, pump on, pump off, or pump pulse SECONDS (0.1–2.0).")
 
     def keepalive(self, token):
         with self.lock:
@@ -115,12 +127,12 @@ class PumpChat:
                 else:
                     self.expires = time.monotonic() + LEASE_SECONDS
                     return True
-            self.forget_manual()
+            with suppress(OSError, pump.PumpError):
+                self.stop_manual()
             return False
 
     def close(self):
         with self.lock:
             if self.port is not None:
                 with suppress(OSError, pump.PumpError):
-                    pump.stop(self.port)
-                self.forget_manual()
+                    self.stop_manual()

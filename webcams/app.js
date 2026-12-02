@@ -10,12 +10,23 @@ const exposure = el("exposure");
 const resolution = el("camera-resolution");
 let generation = 0;
 let busy = false;
-let urls = [];
+let cameraSetupId = crypto.randomUUID();
+
+function changeCameraSetup() {
+  const previous = cameraSetupId;
+  cameraSetupId = crypto.randomUUID();
+  const order = el("stereo-order");
+  if (order) order.checked = false;
+  window.dispatchEvent(new CustomEvent("camera-setup-changed", {detail: previous}));
+}
 let previewRequest = null;
 let lastPreview = -Infinity;
 
-function message(text, error = false) {
-  el("status").textContent = text;
+function message(text, error = false, detail = "") {
+  const status = el("status");
+  status.dataset.label = text;
+  status.dataset.detail = detail;
+  status.textContent = [text, detail].filter(Boolean).map(translate).join(" ");
   el("status").classList.toggle("error", error);
 }
 function live(side) {
@@ -35,9 +46,11 @@ function stopSide(side) {
   videos[side].srcObject = null;
   displays[side].hidden = true;
   el(side + "-empty").hidden = false;
-  el(side + "-info").textContent = "Offline";
+  el(side + "-info").dataset.label = "Offline";
+  el(side + "-info").textContent = translate("Offline");
 }
 function stop() {
+  changeCameraSetup();
   generation++;
   busy = false;
   sides.forEach(stopSide);
@@ -56,16 +69,26 @@ function explain(error) {
   return reasons[error.name] || error.message || "Camera connection failed.";
 }
 async function listDevices() {
-  if (!navigator.mediaDevices?.enumerateDevices) throw new Error("Open http://localhost:8768 in Safari or Chrome.");
+  if (!navigator.mediaDevices?.enumerateDevices) throw new Error("Open the Lab Agents localhost address in Safari or Chrome.");
   const cameras = (await navigator.mediaDevices.enumerateDevices()).filter(item => item.kind === "videoinput");
-  const old = sides.map(side => selects[side].value);
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem("labCameraOrder") || "[]"); } catch {}
+  const old = sides.map((side, index) => {
+    const select = selects[side];
+    if (select.value) return {id: select.value, slot: select.selectedOptions[0]?.text};
+    const entry = saved?.[index];
+    return typeof entry === "string" ? {id: entry} : (entry || {});
+  });
   sides.forEach(side => selects[side].replaceChildren());
   cameras.forEach((camera, index) => sides.forEach(side =>
     selects[side].add(new Option((camera.label || "Camera") + " · " + (index + 1), camera.deviceId))));
   const preferred = [...cameras].sort((a, b) => Number(/a4tech/i.test(b.label)) - Number(/a4tech/i.test(a.label)));
   const used = new Set();
   sides.forEach((side, index) => {
-    const next = cameras.find(camera => camera.deviceId === old[index] && !used.has(camera.deviceId)) ||
+    // Browsers may rotate privacy-scoped IDs on reload. Restore the previous
+    // labelled slot as a suggestion; operator order and reference checks reset.
+    const next = cameras.find(camera => camera.deviceId === old[index].id && !used.has(camera.deviceId)) ||
+      cameras.find((camera, i) => selects[side].options[i].text === old[index].slot && !used.has(camera.deviceId)) ||
       preferred.find(camera => !used.has(camera.deviceId));
     selects[side].value = next?.deviceId || "";
     if (next) used.add(next.deviceId);
@@ -93,6 +116,7 @@ async function open(side, id, run) {
   const track = stream.getVideoTracks()[0];
   track.addEventListener("ended", () => {
     if (streams[side] !== stream) return;
+    changeCameraSetup();
     stopSide(side);
     buttons();
     message("The " + side + " camera disconnected. Reconnect it and connect cameras again.", true);
@@ -101,6 +125,7 @@ async function open(side, id, run) {
   await videos[side].play();
   if (run !== generation) return;
   const settings = track.getSettings();
+  delete el(side + "-info").dataset.label;
   el(side + "-info").textContent = settings.width + " × " + settings.height;
   el(side + "-empty").hidden = true;
   updateExposure();
@@ -108,9 +133,10 @@ async function open(side, id, run) {
 async function connect() {
   if (busy) return;
   if (!navigator.mediaDevices?.getUserMedia) {
-    message("Open http://localhost:8768 in Safari or Chrome to access cameras.", true);
+    message("Open the Lab Agents localhost address in Safari or Chrome to access cameras.", true);
     return;
   }
+  changeCameraSetup();
   const run = ++generation;
   busy = true;
   sides.forEach(stopSide);
@@ -127,10 +153,14 @@ async function connect() {
     if (run !== generation) return;
     await open("right", selects.right.value, run);
     if (run !== generation) return;
+    if (sides.every(live)) {
+      const ordered = sides.map(side => ({id: selects[side].value, slot: selects[side].selectedOptions[0]?.text}));
+      try { localStorage.setItem("labCameraOrder", JSON.stringify(ordered)); } catch {}
+    }
     const status = cameras.length < 2
       ? "Only one camera is available. Connect a second webcam for paired capture."
       : "Both cameras are live.";
-    message(status + " Applying the lab exposure preset…");
+    message(status, false, "Applying the lab exposure preset…");
     let applied = false;
     try {
       applied = (await fetch("/camera-exposure", {method: "POST"})).ok;
@@ -138,8 +168,8 @@ async function connect() {
       // Camera streaming can continue even if the local preset is unavailable.
     }
     if (run !== generation) return;
-    message(status + (applied ? " Lab exposure preset applied." :
-      " Lab exposure preset unavailable. See the server terminal for details."), !applied);
+    message(status, !applied, applied ? "Lab exposure preset applied." :
+      "Lab exposure preset unavailable. See the server terminal for details.");
   } catch (error) {
     if (run === generation) message(explain(error), true);
   } finally {
@@ -159,6 +189,9 @@ for (const side of sides) {
 function png(canvas) {
   return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Image encoding failed.")), "image/png"));
 }
+function jpeg(canvas) {
+  return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Image encoding failed.")), "image/jpeg", 0.98));
+}
 function drawExposure(canvas, video, brightness) {
   const {width, height} = canvas;
   const context = canvas.getContext("2d");
@@ -176,64 +209,63 @@ function drawExposure(canvas, video, brightness) {
   }
   context.restore();
 }
-async function capture() {
-  if (el("capture").disabled) return "Connect both cameras and wait for live frames before capturing.";
+function nextCameraFrame(video) {
+  return new Promise((resolve, reject) => {
+    let frame;
+    let poll;
+    const clear = () => {
+      clearTimeout(timeout);
+      clearInterval(poll);
+      if (frame !== undefined) video.cancelVideoFrameCallback?.(frame);
+    };
+    const timeout = setTimeout(() => { clear(); reject(new Error("A camera stopped delivering fresh frames.")); }, 3000);
+    const done = () => { clear(); resolve(); };
+    if (video.requestVideoFrameCallback) frame = video.requestVideoFrameCallback(done);
+    else {
+      const start = video.currentTime;
+      poll = setInterval(() => { if (video.currentTime > start) done(); }, 20);
+    }
+  });
+}
+
+async function captureOriginals(afterDraw) {
+  if (el("capture").disabled) throw new Error("Connect both cameras and wait for live frames before capturing.");
+  const setup = cameraSetupId;
   const run = generation;
+  const size = resolution.value === "calibrated" ? [1024, 576] : [1920, 1080];
   busy = true;
   buttons();
   try {
-    // Draw both frames in one event-loop turn before encoding either image.
-    const brightness = exposure.valueAsNumber / 100;
-    if (resolution.value !== "calibrated" &&
-        sides.some(side => videos[side].videoWidth !== 1920 || videos[side].videoHeight !== 1080)) {
-      throw new Error("Both cameras must deliver 1920 × 1080 to save a full-resolution pair.");
-    }
+    await Promise.all(sides.map(side => nextCameraFrame(videos[side])));
+    if (setup !== cameraSetupId) throw new Error("Camera setup changed during capture.");
+    // Draw the two unadjusted views in one event-loop turn.
     const frames = sides.map(side => {
+      const video = videos[side];
+      if (!live(side) || video.videoWidth !== size[0] || video.videoHeight !== size[1])
+        throw new Error("The delivered frames do not match the selected resolution. Reconnect both cameras.");
       const canvas = document.createElement("canvas");
-      canvas.width = videos[side].videoWidth;
-      canvas.height = videos[side].videoHeight;
-      drawExposure(canvas, videos[side], brightness);
+      [canvas.width, canvas.height] = size;
+      canvas.getContext("2d").drawImage(video, 0, 0);
       return canvas;
     });
     const pair = document.createElement("canvas");
-    pair.width = frames[0].width + frames[1].width;
-    pair.height = Math.max(...frames.map(frame => frame.height));
-    const context = pair.getContext("2d");
-    context.fillStyle = "#101716";
-    context.fillRect(0, 0, pair.width, pair.height);
-    context.drawImage(frames[0], 0, 0);
-    context.drawImage(frames[1], frames[0].width, 0);
-    const blobs = await Promise.all([pair, ...frames].map(png));
-    if (run !== generation) return "Pair capture was cancelled.";
-    urls.forEach(url => URL.revokeObjectURL(url));
-    urls = blobs.map(blob => URL.createObjectURL(blob));
-    const stamp = new Date().toISOString().replaceAll(":", "-");
-    ["pair", "left", "right"].forEach((name, index) => {
-      el(name + "-download").href = urls[index];
-      el(name + "-download").download = stamp + "-" + name + ".png";
-    });
-    el("pair-download").textContent = `Download pair PNG · ${pair.width} × ${pair.height}`;
-    el("pair-full-size").href = urls[0];
-    el("preview").src = urls[0];
-    el("details").textContent = new Date().toLocaleTimeString() +
-      ` · Saved pair ${pair.width} × ${pair.height} · ` +
-      frames.map((frame, index) => sides[index] + " " + frame.width + " × " + frame.height).join(" / ");
-    el("result").hidden = false;
-    message("Pair captured. Download the frames for calibration or reconstruction.");
-    return "Pair captured. Open the camera panel to view or download the PNGs.";
-  } catch (error) {
-    message(error.message, true);
-    return error.message;
+    pair.width = size[0] * 2;
+    pair.height = size[1];
+    frames.forEach((canvas, i) => pair.getContext("2d").drawImage(canvas, i * size[0], 0));
+    const [pose, originals] = await Promise.all([afterDraw(), Promise.all([...frames, pair].map(png))]);
+    if (setup !== cameraSetupId) throw new Error("Camera setup changed during capture.");
+    message("Pair captured.");
+    return {pose, originals};
   } finally {
-    if (run === generation) {busy = false; buttons();}
+    if (run === generation) { busy = false; buttons(); }
   }
 }
 el("connect").addEventListener("click", connect);
 resolution.addEventListener("change", () => {
   if (sides.some(live)) connect();
+  else changeCameraSetup();
 });
 el("stop").addEventListener("click", stop);
-el("capture").addEventListener("click", capture);
 function renderPreviews(now) {
   previewRequest = null;
   const brightness = exposure.valueAsNumber / 100;
@@ -268,7 +300,9 @@ exposure.addEventListener("change", updateExposure);
 updateExposure();
 el("refresh").addEventListener("click", async () => {
   try {
+    const before = sides.map(side => selects[side].value);
     await listDevices();
+    if (sides.some((side, index) => live(side) && selects[side].value !== before[index])) stop();
     buttons();
     message("Device list refreshed. Connect cameras to apply the selections.");
   } catch (error) {message(explain(error), true);}
@@ -277,6 +311,6 @@ navigator.mediaDevices?.addEventListener("devicechange", () => message("Devices 
 window.addEventListener("pagehide", () => {
   generation++;
   sides.forEach(stopSide);
-  urls.forEach(url => URL.revokeObjectURL(url));
+
 });
 buttons();

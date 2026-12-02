@@ -12,6 +12,7 @@ import numpy as np
 
 from case_fit import project
 from cylinder_fit import View, field_outline, fit_cylinder
+from measure_point import measure_point
 from stereo_scan import Camera
 
 
@@ -128,6 +129,27 @@ class CylinderFitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No cylinder"):
             self.fit([self.render(self.cameras[0], self.truth),
                       self.render(self.cameras[1], self.truth + [38, -25, 0, 0])])
+
+    def test_rejects_swapped_views(self):
+        with self.assertRaisesRegex(ValueError, "No cylinder"):
+            self.fit([self.render(camera, self.truth) for camera in reversed(self.cameras)])
+
+    def test_rejects_two_matching_upright_cylinders(self):
+        other = np.array([144., 72., 20.2, 53.3])
+        images = [np.minimum(self.render(camera, self.truth), self.render(camera, other))
+                  for camera in self.cameras]
+        with self.assertRaisesRegex(ValueError, "Several distinct cylinders"):
+            self.fit(images)
+
+    def test_proportional_full_hd_pixels_match_the_calibrated_point(self):
+        pixels = np.array([[445.5, 103.0], [408.0, 109.5]])
+        native_pixels = (pixels + .5) * (1920 / 1024) - .5
+        reference = measure_point(*pixels, (1024, 576), 222.94)
+        native = measure_point(*native_pixels, (1920, 1080), 222.94, same_framing=True)
+        np.testing.assert_allclose(list(native["printer_xyz_mm"].values()),
+                                   list(reference["printer_xyz_mm"].values()), atol=1e-9)
+        with self.assertRaisesRegex(ValueError, "222.94"):
+            measure_point(*native_pixels, (1920, 1080), 222, same_framing=True)
 
 
 if __name__ == "__main__":

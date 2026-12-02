@@ -191,7 +191,7 @@ def execute(api, objects, request, stop, poll_interval=POLL_INTERVAL):
     state, stamp = snapshot(api, objects)
     if 'expected_limits_mm' in request and request['expected_limits_mm'] != travel_limits(state):
         raise SafetyError('Firmware travel limits changed since preview; preview again')
-    prepared = (plan_absolute(state, request['target'], request['speed_mm_s'])
+    prepared = (plan_absolute(state, request['target'], request['speed_mm_s'], clearance_path=request.get('clearance_path', False))
                 if request.get('action') == 'absolute-move' else
                 plan_xy_start(state) if request.get('action') == 'xy-start' else
                 plan(state, request['steps'], request['speed_mm_s'], request.get('z_speed_mm_s', DEFAULT_Z_SPEED)))
@@ -393,6 +393,10 @@ def validate_request(request):
             'preview': {'action', 'steps', 'speed_mm_s'},
             'run': {'action', 'steps', 'speed_mm_s', 'expected_start'}}
     optional = {'z_speed_mm_s'} if action in ('preview', 'run') else set()
+    if action in ('absolute-preview', 'absolute-move'):
+        optional |= {'clearance_path'}
+        if not isinstance(request.get('clearance_path', False), bool):
+            raise SafetyError('clearance_path must be a boolean')
     if action in ('run', 'absolute-move', 'xy-start'):
         optional |= {'expected_limits_mm'}
     if action == 'absolute-move':
@@ -436,7 +440,8 @@ def handle(request, path=SOCKET_PATH, lock_path=LOCK_PATH):
         if action == 'xy-start-preview':
             return {'ok': True, 'plan': plan_xy_start(state), 'simulated': False}
         if action == 'absolute-preview':
-            return {'ok': True, 'plan': plan_absolute(state, request['target'], request['speed_mm_s']),
+            return {'ok': True, 'plan': plan_absolute(state, request['target'], request['speed_mm_s'],
+                                                      clearance_path=request.get('clearance_path', False)),
                     'simulated': False}
         if action == 'preview':
             return {'ok': True, 'plan': plan(state, request['steps'], request['speed_mm_s'],

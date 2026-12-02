@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import suppress
+import errno
 import math
 import sys
 import time
@@ -15,11 +16,14 @@ def send(port, command):
         raise PumpError("Incomplete serial write")
 
 
-def expect(port, *expected):
+def expect(port, *expected, timeout_hint=""):
     response = port.read_until(size=64)
     value = response.strip()
+    labels = " or ".join(item.decode("ascii") for item in expected)
+    if not response:
+        raise PumpError(f"No serial reply while waiting for {labels}. {timeout_hint}".rstrip())
     if not response.endswith(b"\n") or value not in expected:
-        raise PumpError(f"Expected {expected!r}, received {response!r}")
+        raise PumpError(f"Expected a complete line containing {labels}. Received {response!r}.")
     return value
 
 
@@ -28,7 +32,13 @@ def open_pump(device):
         import serial
     except ImportError as error:
         raise PumpError("Install the pump-control requirements to use the Arduino.") from error
-    port = serial.Serial(device, 9600, timeout=0.5, write_timeout=0.5, exclusive=True)
+    try:
+        port = serial.Serial(device, 9600, timeout=0.5, write_timeout=0.5, exclusive=True)
+    except OSError as error:
+        if error.errno in (errno.EBUSY, errno.EAGAIN):
+            raise PumpError(f"Serial port {device} is busy. Close the Arduino Serial Monitor, "
+                            "Serial Plotter or other app using the port, then submit pump firmware.") from error
+        raise
     try:
         # Opening the port can reset a Nano. Wait for the sketch to start.
         time.sleep(2.0)
@@ -45,12 +55,24 @@ def stop(port):
         expect(port, b"Pump OFF")
 
 
-def start_manual(port):
+def firmware(port):
     send(port, b"?")
-    if expect(port, b"PUMP V1", b"PUMP V2") == b"PUMP V1":
+    return expect(port, b"PUMP V1", b"PUMP V2", timeout_hint=(
+        "Check that the selected Nano runs timed_pump.ino at 9600 baud. "
+        "A sketch that accepts only 1 and 0 does not answer the ? firmware query."
+    )).decode("ascii")
+
+
+def start_manual(port):
+    if firmware(port) == "PUMP V1":
         raise PumpError("Upload the updated timed_pump.ino to enable manual ON. Timed pulses work with this firmware.")
-    send(port, b"O")
-    expect(port, b"Pump ON")
+    try:
+        send(port, b"O")
+        expect(port, b"Pump ON")
+    except (OSError, PumpError):
+        with suppress(OSError, PumpError):
+            stop(port)
+        raise
 
 
 def keep_manual_on(port):
@@ -66,8 +88,7 @@ def pulse_duration_ms(seconds):
 
 def pulse(port, seconds):
     duration_ms = pulse_duration_ms(seconds)
-    send(port, b"?")
-    expect(port, b"PUMP V1", b"PUMP V2")
+    firmware(port)
     try:
         send(port, f"P{duration_ms:04d}\n".encode("ascii"))
         expect(port, b"Pump ON")
