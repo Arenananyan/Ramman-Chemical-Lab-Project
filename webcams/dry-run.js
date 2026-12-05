@@ -3,10 +3,17 @@
 const dryStartCommands = new Set(["start cylinder dry run", "run cylinder dry run", "cylinder dry run", "dry run", "գլանի փորձարկում"]);
 const pumpRunStarts = new Set(["start cylinder pump run", "cylinder pump run", "run cylinder with pump", "run with pump on",
   "run it with the pump on", "run it with pump on", "run with the pump on", "գլանի ցիկլ պոմպով"]);
+const pumpChannels = [1, 2, 3, 4];
+
+function pumpChannelLabel(channel) {
+  return "Pump " + channel + " · D" + (8 + channel);
+}
+
 const dryCommands = new Set(["approve dry preparation", "capture dry cylinder", "preview dry run", "approve dry run",
   "cancel dry run", "approve cylinder pulse", "return without pulse", "cylinder run status"]);
 
 function dryCommand(text, thread) {
+  if (text === "start raman positioning") return text;
   if (dryStartCommands.has(text)) return "start cylinder dry run";
   if (pumpRunStarts.has(text)) return "start cylinder pump run";
   if (thread?.dry && text === "cancel") return "cancel dry run";
@@ -36,7 +43,7 @@ function rememberDryResult(thread, turn, result, captureId) {
   const channel = result.cylinder_pump_channel === undefined ? 1 : result.cylinder_pump_channel;
   const reviewingPump = ["review", "at_target"].includes(result.dry_stage)
     && (result.pump_enabled === true || thread.dry?.pumpEnabled === true);
-  const pumpMismatch = reviewingPump && (result.pump_enabled !== true || ![1, 2].includes(channel)
+  const pumpMismatch = reviewingPump && (result.pump_enabled !== true || !pumpChannels.includes(channel)
     || (selected != null && selected !== channel));
   thread.dry = thread.approvalTurnId ? {
     stage: result.dry_stage, captureId, motion: result.motion,
@@ -44,6 +51,8 @@ function rememberDryResult(thread, turn, result, captureId) {
     apexHeight: matchedDryApex(result.apex_mark)?.height_above_paper_mm,
     minZ: result.z_min_exclusive, maxZ: result.z_max_exclusive,
     pumpEnabled: result.pump_enabled === true || reviewingPump, pulseSeconds: result.pulse_seconds,
+    raman: result.raman_positioning === true, printerTarget: result.printer_target,
+    pumpOffsetChannels: result.pump_offset_channels || [], xyReach: result.xy_reach,
     pumpChannel: pumpMismatch ? selected : channel, pumpMismatch,
     pulseUnavailable: result.pulse_unavailable === true
   } : null;
@@ -55,7 +64,7 @@ async function performDryTurn(command, thread, turn, evidence) {
   const send = (text, fields = {}) => stereoPost(text, {thread_id: thread.id, run_id: thread.runId, ...fields});
   if (command === "cylinder run status") {
     const result = await send(command);
-    if (!result.run_id && !thread.pumpDecisionPending && thread.dry && !thread.dry.pumpEnabled) {
+    if (!result.run_id && !thread.pumpDecisionPending && thread.dry && !thread.dry.pumpEnabled && !thread.dry.raman) {
       turn.messages.push({role: "Printer", text: "No pump run is active in this chat."});
       return;
     }
@@ -73,7 +82,7 @@ async function performDryTurn(command, thread, turn, evidence) {
   if (thread.dry?.pumpMismatch && ["approve dry run", "approve cylinder pulse"].includes(command)) {
     throw new Error(translate("The controller could not confirm the selected pump."));
   }
-  if (["start cylinder dry run", "start cylinder pump run"].includes(command) && thread.phase === "awaiting") {
+  if (["start cylinder dry run", "start cylinder pump run", "start raman positioning"].includes(command) && thread.phase === "awaiting") {
     throw new Error(translate("Review or cancel the pending action before starting another loop."));
   }
   if (thread.dry?.stage === "at_target" && command === "cancel dry run") {
@@ -89,7 +98,8 @@ async function performDryTurn(command, thread, turn, evidence) {
       Object.assign(fields, stereoKeys(capture));
     }
     const pumpMotion = thread.dry?.pumpEnabled && ["approve dry preparation", "approve dry run", "approve cylinder pulse", "return without pulse"].includes(command);
-    if (pumpMotion || command === "start cylinder pump run") {
+    const ramanMotion = thread.dry?.raman && ["approve dry preparation", "approve dry run", "return without pulse"].includes(command);
+    if (pumpMotion || ramanMotion || ["start cylinder pump run", "start raman positioning"].includes(command)) {
       // A physical request may reach the server even if this tab reloads before its reply.
       thread.pumpDecisionPending = turn.id;
       saveThread(thread);
@@ -127,9 +137,10 @@ function pumpTargetDecision(thread, body, actions) {
   check.type = "checkbox";
   check.disabled = busy;
   const label = node("label", "check-label");
-  label.append(check, node("span", "", translate(dry.pumpChannel === 2
-    ? "I see the outlet of pump 2 (D10) aligned with an open receiver or catch cup."
-    : "I see the outlet of pump 1 (D9) aligned with an open receiver or catch cup.")));
+  const channel = dry.pumpChannel ?? 1;
+  label.append(check, node("span", "", translate(
+    "I see the outlet of pump " + channel + " (D" + (8 + channel) + ") aligned with an open receiver or catch cup."
+  )));
   const pulse = control("Pulse once and return home", () => {
     if (check.checked && !isSending(thread)) {
       sendExperiment("approve cylinder pulse", "Pulse once and return home", null,
@@ -162,9 +173,9 @@ function withdrawParkedPulse() {
 function dryApprovalCard(thread) {
   const dry = thread.dry;
   const headings = {prepare: "Review the camera-position move", capture: "Capture the cylinder",
-    target: dry.pumpEnabled ? "Choose the nozzle Z, pump and pulse duration" : "Choose the nozzle Z",
-    review: dry.pumpEnabled ? "Review the approach" : "Review the pump-off dry run",
-    at_target: "Confirm the pump pulse at the target"};
+    target: dry.raman ? "Enter the sample surface Z" : dry.pumpEnabled ? "Choose a pump, Z and pulse duration" : "Choose the nozzle Z",
+    review: dry.pumpEnabled || dry.raman ? "Review the approach" : "Review the pump-off dry run",
+    at_target: dry.raman ? "Raman probe in position" : "Confirm the pump pulse at the target"};
   const card = node("section", "card");
   card.id = "position-check";
   const body = node("div", "card-body");
@@ -183,8 +194,8 @@ function dryApprovalCard(thread) {
     ` · X ${dry.xy[0].toFixed(2)}, Y ${dry.xy[1].toFixed(2)} mm`));
   if (dry.pumpMismatch) body.append(node("p", "response-error", translate("The controller could not confirm the selected pump.")));
   if (dry.pumpEnabled && !dry.pumpMismatch && Number.isFinite(dry.pulseSeconds) && Number.isFinite(dry.targetZ)) {
-    const pumpLabel = translate(dry.pumpChannel === 2 ? "Pump 2 · D10" : "Pump 1 · D9");
-    body.append(node("strong", "", `${pumpLabel} · Z ${dry.targetZ} mm · ` + translate("Planned pulse") + ` ${dry.pulseSeconds} s`));
+    const pumpLabel = translate(pumpChannelLabel(dry.pumpChannel ?? 1));
+    body.append(node("strong", "", `${pumpLabel} · Toolhead Z ${dry.printerTarget?.[2] ?? dry.targetZ} mm · ` + translate("Planned pulse") + ` ${dry.pulseSeconds} s`));
     if (dry.stage === "review") body.append(node("p", "", translate("The pump waits for a separate approval at the target.")));
   }
   if (dry.stage === "target" || dry.stage === "review") {
@@ -197,6 +208,13 @@ function dryApprovalCard(thread) {
     const detail = marked ? "" : translate("The black dot could not be matched in both views.") + " ";
     body.append(node("p", "", detail + translate("The printer measures Z from its own zero.")));
   }
+  if (dry.stage === "at_target" && dry.raman) {
+    const retreat = control("Return home", () => sendExperiment("return without pulse", "Return home"));
+    retreat.disabled = busy;
+    actions.append(retreat);
+    body.append(actions);
+    return card;
+  }
   if (dry.stage === "at_target" && dry.pumpEnabled) {
     pumpTargetDecision(thread, body, actions);
     body.append(actions);
@@ -206,25 +224,58 @@ function dryApprovalCard(thread) {
     body.append(node("p", "response-error", translate("Cancel this run and take a fresh pair.")));
   } else if (dry.stage === "target") {
     const form = node("form", "dry-target");
-    const label = node("label", "", translate("Absolute printer Z (mm)"));
+    const label = node("label");
+    const zLabel = node("span");
     const input = node("input");
     input.type = "number"; input.step = "0.001"; input.required = true;
     input.inputMode = "decimal"; input.autocomplete = "off"; input.disabled = busy;
-    label.append(input);
-    const hint = node("small", "", translate("Enter the printer height you verified above this cap."));
-    if (Number.isFinite(dry.minZ) && Number.isFinite(dry.maxZ)) {
-      hint.append(` ${dry.minZ} < Z < ${dry.maxZ} mm.`);
-    }
+    label.append(zLabel, input);
+    const hint = node("small");
+    const reachNote = node("p");
+    reachNote.setAttribute("role", "status");
+    const selectedReach = () => {
+      const tool = dry.pumpEnabled ? `pump_${dry.pumpChannel ?? 1}` : dry.raman ? "raman_probe" : "stock_nozzle";
+      return dry.xyReach?.[tool];
+    };
+    const updateTarget = () => {
+      const calibrated = dry.pumpEnabled && dry.pumpOffsetChannels?.includes(dry.pumpChannel ?? 1);
+      zLabel.textContent = translate(dry.raman ? "Absolute sample surface Z (mm)" :
+        calibrated ? "Desired outlet Z (mm)" : "Absolute printer Z (mm)");
+      hint.textContent = translate(dry.raman ? "Enter the physically verified printer Z at the sample surface." :
+        calibrated ? "Enter the desired clearance height of this outlet in printer coordinates." :
+        "Enter the printer height you verified above this cap.");
+      if (!dry.raman && Number.isFinite(dry.minZ) && Number.isFinite(dry.maxZ)) {
+        hint.append(` ${dry.minZ} < Z < ${dry.maxZ} mm.`);
+      }
+      const reach = selectedReach();
+      reachNote.hidden = !reach;
+      if (!reach) return;
+      reachNote.classList.toggle("response-error", !reach.reachable);
+      reachNote.textContent = reach.error || "";
+      if (reach.error) return;
+      const {x, y} = reach.bounds_mm;
+      const rangeLabel = dry.pumpEnabled && !calibrated ? "Uncorrected toolhead XY range" : "Reachable XY on the registered bed";
+      const range = x && y ? `${translate(rangeLabel)} · X ${x.join("–")}, Y ${y.join("–")} mm.`
+        : translate("No XY range overlaps the registered bed.");
+      const [toolheadX, toolheadY] = reach.toolhead_xy_mm;
+      reachNote.textContent = reach.reachable ? range :
+        `${translate("Target is out of reach.")} ${translate("Required toolhead position")} · X ${toolheadX}, Y ${toolheadY} mm. ${range}`;
+    };
     form.append(label, hint);
     const channel = node("select");
     const pulse = node("input");
     if (dry.pumpEnabled) {
       const channelLabel = node("label", "", translate("Cylinder pump"));
-      channel.add(new Option(translate("Pump 1 · D9"), "1"));
-      channel.add(new Option(translate("Pump 2 · D10"), "2"));
+      for (const number of pumpChannels) {
+        const option = new Option(translate(pumpChannelLabel(number)), String(number));
+        if (number > 2 && !dry.pumpOffsetChannels?.includes(number)) {
+          option.disabled = true;
+          option.text += " · " + translate("Needs calibration");
+        }
+        channel.add(option);
+      }
       channel.value = String(dry.pumpChannel ?? 1);
       channel.disabled = busy;
-      channel.onchange = () => { dry.pumpChannel = Number(channel.value); saveThread(thread); };
       channelLabel.append(channel);
       form.append(channelLabel);
       pulse.type = "number"; pulse.step = "0.001"; pulse.min = "0.1"; pulse.max = "2";
@@ -233,14 +284,25 @@ function dryApprovalCard(thread) {
       pulseLabel.append(pulse);
       form.append(pulseLabel);
     }
-    const previewLabel = dry.pumpEnabled ? "Preview approach and pulse" : "Preview dry run";
+    form.append(reachNote);
+    const previewLabel = dry.raman ? "Preview Raman approach" : dry.pumpEnabled ? "Preview approach and pulse" : "Preview dry run";
     const preview = node("button", "button primary", translate(previewLabel));
     preview.type = "submit"; preview.disabled = true;
-    form.oninput = () => {
-      preview.disabled = busy || !input.validity.valid || !Number.isFinite(input.valueAsNumber)
-        || !(input.valueAsNumber > dry.minZ && input.valueAsNumber < dry.maxZ)
+    const updatePreview = () => {
+      preview.disabled = busy || selectedReach()?.reachable === false || !input.validity.valid || !Number.isFinite(input.valueAsNumber)
+        || !(dry.raman ? input.valueAsNumber >= 0 && input.valueAsNumber < dry.maxZ :
+          input.valueAsNumber > dry.minZ && input.valueAsNumber < dry.maxZ)
         || (dry.pumpEnabled && (!pulse.validity.valid || !Number.isFinite(pulse.valueAsNumber)));
     };
+    form.oninput = updatePreview;
+    channel.onchange = () => {
+      dry.pumpChannel = Number(channel.value);
+      updateTarget();
+      updatePreview();
+      saveThread(thread);
+    };
+    updateTarget();
+    updatePreview();
     form.onsubmit = event => {
       event.preventDefault();
       if (!preview.disabled) {
@@ -249,6 +311,7 @@ function dryApprovalCard(thread) {
           values.pulse_seconds = pulse.valueAsNumber;
           dry.pumpChannel = Number(channel.value);
           values.cylinder_pump_channel = dry.pumpChannel;
+          values.use_tool_offset = Boolean(dry.pumpOffsetChannels?.includes(dry.pumpChannel));
         }
         sendExperiment("preview dry run", previewLabel, null, values);
       }
@@ -263,11 +326,12 @@ function dryApprovalCard(thread) {
     check.type = "checkbox"; check.disabled = busy;
     const label = node("label", "check-label");
     const checkText = final
-      ? translate("I verified clearance for the nozzle and tubing along this route at printer Z") + ` ${dry.targetZ} mm.`
+      ? translate(dry.raman ? "I verified clearance for all mounted tools along this route at toolhead Z" :
+        "I verified clearance for the nozzle and tubing along this route at printer Z") + ` ${dry.printerTarget?.[2] ?? dry.targetZ} mm.`
       : translate("I checked that the lift and travel path to the camera position are clear.");
     label.append(check, node("span", "", checkText));
     body.append(label);
-    const caption = final ? (dry.pumpEnabled ? "Move to target with pump off" : "Run with pump off") : "Move to camera position";
+    const caption = final ? (dry.raman ? "Move Raman probe into position" : dry.pumpEnabled ? "Move to target with pump off" : "Run with pump off") : "Move to camera position";
     const approve = control(caption, () => {
       if (!check.checked || isSending(thread)) return;
       const evidence = {clearance_confirmed: true};

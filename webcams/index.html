@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#fdfefd">
   <title>Lab Agents · PhotonicsAI</title>
   <link rel="icon" href="assets/photonicsai-logo.png">
-  <link rel="stylesheet" href="style.css?v=cylinder-pump-selection">
+  <link rel="stylesheet" href="style.css?v=tool-offsets">
   <script>
     try { document.documentElement.dataset.theme = localStorage.getItem("labTheme") === "dark" ? "dark" : "light"; } catch {}
   </script>
@@ -14,8 +14,8 @@
   <script src="app.js?v=chat-v2" defer></script>
   <script src="chat-history.js" defer></script>
   <script src="stereo.js?v=bed-dry-run" defer></script>
-  <script src="dry-run.js?v=cylinder-pump-selection" defer></script>
-  <script src="experiment.js?v=cylinder-pump-selection" defer></script>
+  <script src="dry-run.js?v=tool-reach" defer></script>
+  <script src="experiment.js?v=tool-offsets" defer></script>
 </head>
 <body>
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -78,6 +78,8 @@
           <select id="pump-channel">
             <option value="1" data-label="Pump 1 · D9">Pump 1 · D9</option>
             <option value="2" data-label="Pump 2 · D10">Pump 2 · D10</option>
+            <option value="3" data-label="Pump 3 · D11">Pump 3 · D11</option>
+            <option value="4" data-label="Pump 4 · D12">Pump 4 · D12</option>
           </select>
           <div class="actions">
             <button class="button secondary" type="button" id="manual-pump-on" data-label="Manual on">Manual on</button>
@@ -169,6 +171,7 @@
           <p data-label="Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed.">Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed.</p>
           <button class="button primary" type="button" data-command="start cylinder dry run" data-label="Cylinder dry run · pump off">Cylinder dry run · pump off</button>
           <button class="button secondary" type="button" data-command="start cylinder pump run" data-label="Cylinder run · pump pulse">Cylinder run · pump pulse</button>
+          <button class="button secondary" type="button" data-command="start raman positioning" data-label="Position Raman probe">Position Raman probe</button>
           <button class="button secondary" type="button" data-command="run cylinder loop" data-label="Original-bed cylinder loop · Pump 1 (D9)">Original-bed cylinder loop · Pump 1 (D9)</button>
           <button class="button secondary" type="button" data-command="status" data-label="Check status">Check status</button>
           <button class="button secondary" type="button" data-command="pump firmware" data-label="Read pump firmware">Read pump firmware</button>
@@ -254,6 +257,7 @@
           <span id="experiment-records" data-label="Experiment records are saved locally.">Experiment records are saved locally.</span>
           <button class="text-button" id="dry-shortcut" type="button" hidden data-command="start cylinder dry run" data-label="Cylinder dry run · pump off">Cylinder dry run · pump off</button>
           <button class="text-button" id="pulse-shortcut" type="button" hidden data-command="start cylinder pump run" data-label="Cylinder run · pump pulse">Cylinder run · pump pulse</button>
+          <button class="text-button" id="raman-shortcut" type="button" hidden data-command="start raman positioning" data-label="Position Raman probe">Position Raman probe</button>
           <span id="composer-reminder" data-label="Review the head position before pumping.">Review the head position before pumping.</span>
         </div>
       </div>

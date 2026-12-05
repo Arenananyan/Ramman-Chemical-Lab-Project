@@ -72,7 +72,7 @@ class PumpChat:
         if not words or words[0] != "pump":
             raise ValueError("Enter a pump command.")
         args = words[1:]
-        numbered = bool(args and args[0] in ("1", "2"))
+        numbered = bool(args and args[0] in {"1", "2", "3", "4"})
         channel = int(args[0]) if numbered else 1
         if numbered:
             args = args[1:]
@@ -102,12 +102,15 @@ class PumpChat:
                             self.forget_manual()
                     return f"Arduino confirmed {label} output OFF.", None
                 if args == ["status"]:
-                    states = pump.output_status(port)
+                    states = pump.output_status(port, channel)
                     return f"Arduino output states: {states}.", None
                 if numbered:
                     version = pump.channel_firmware(port, channel)
                 else:
                     version = pump.firmware(port)
+            if version == "PUMP V4":
+                return ("Arduino reports PUMP V4. Pumps 1–4 use D9–D12. "
+                        "Each supports timed pulses (0.1–2.0 s) and manual ON with a 2-second timeout."), None
             if version == "PUMP V3":
                 return ("Arduino reports PUMP V3. Pump 1 uses D9 and pump 2 uses D10. "
                         "Each supports timed pulses (0.1–2.0 s) and manual ON with a 2-second timeout."), None
@@ -144,7 +147,7 @@ class PumpChat:
                 pump.pulse(port, duration, before_pulse=before_pulse, channel=channel)
             return f"{duration:g}-second pulse completed. Arduino reports {label} output OFF.", None
 
-        raise ValueError("Use pump status, pump firmware, pump off, or select pump 1 or 2 and enter on, off, or pulse SECONDS (0.1–2.0).")
+        raise ValueError("Use pump status, pump firmware, pump off, or select pump 1–4 and enter on, off, or pulse SECONDS (0.1–2.0).")
 
     def keepalive(self, token):
         with self.lock:

@@ -16,10 +16,12 @@ from printer_policy import (
 HOME = (100., 222., 200.)
 CAMERA_POSE = tuple(json.loads((ROOT / "vision/replacement-bed-20261203.json").read_text())["capture_printer_xyz_mm"])
 TRAVEL_Z = 205.
+REGISTERED_XY = (0., 200.)
 # Prior stock-nozzle contact on this cylinder. Local cap clearance is confirmed by the operator.
 CONTACT_Z = 84.
 FRESH_SECONDS = 120
 PULSE_APPROVAL_SECONDS = 120
+TOOL_OFFSETS = ROOT / "profiles" / "tool-offsets.local.json"
 
 
 def read_stationary():
@@ -86,7 +88,7 @@ def current_cap(stereo, request):
     if time.monotonic() >= pair["started"] + FRESH_SECONDS:
         raise ValueError("The stereo pair expired. Capture the cylinder again.")
     xy = vector(pair["dry_cap_xy"], 2)
-    if not all(0 <= value <= 200 for value in xy):
+    if not all(REGISTERED_XY[0] <= value <= REGISTERED_XY[1] for value in xy):
         raise ValueError("The measured center is outside the registered bed.")
     if not same_position(pair["before"]["capture_pose"], CAMERA_POSE):
         raise ValueError("Capture the cylinder at the registered camera position.")
@@ -101,13 +103,13 @@ def checked_duration(value):
 def cylinder_channel(data):
     # Clients predating the selector could only request D9.
     channel = data.get("cylinder_pump_channel", 1)
-    if type(channel) is not int or channel not in (1, 2):
-        raise ValueError("Select pump 1 (D9) or pump 2 (D10) for the cylinder run.")
+    if type(channel) is not int or channel not in pump_driver.CHANNELS:
+        raise ValueError("Select a pump from 1 to 4 for the cylinder run.")
     return channel
 
 
 def pump_label(channel):
-    return "Pump 1 (D9)" if channel == 1 else "Pump 2 (D10)"
+    return f"Pump {channel} (D{8 + channel})"
 
 
 def confirm_channel(request, run):
@@ -115,30 +117,145 @@ def confirm_channel(request, run):
         raise ValueError("Confirm the same pump that was selected in the cylinder preview.")
 
 
-def prepare_route(stereo, request, *, with_pump=False):
+def read_tool_profiles():
+    try:
+        profiles = json.loads(TOOL_OFFSETS.read_text())
+    except FileNotFoundError:
+        profiles = {}
+    except (OSError, ValueError) as error:
+        raise ValueError("Cannot read profiles/tool-offsets.local.json.") from error
+    if not isinstance(profiles, dict):
+        raise ValueError("Tool offsets must be a JSON object.")
+    return profiles
+
+
+def calibrated_pumps(profiles=None):
+    if profiles is None:
+        profiles = read_tool_profiles()
+    return [channel for channel in pump_driver.CHANNELS if profiles.get(f"pump_{channel}") is not None]
+
+
+def tool_offset(tool, *, profiles=None):
+    entry = (read_tool_profiles() if profiles is None else profiles).get(tool)
+    if entry is None:
+        if tool in ("pump_1", "pump_2"):
+            return None
+        raise ValueError(f"Measure {tool} and fill in its entry in profiles/tool-offsets.local.json.")
+    expected = {"tip_from_nozzle_mm"}
+    if tool == "raman_probe":
+        expected.add("working_distance_mm")
+    if not isinstance(entry, dict) or set(entry) != expected:
+        raise ValueError(f"Invalid calibration fields for {tool} in profiles/tool-offsets.local.json.")
+    offset = vector(entry["tip_from_nozzle_mm"], 3)
+    distance = 0.
+    if tool == "raman_probe":
+        distance = number(entry["working_distance_mm"], "Raman working distance")
+        if distance <= 0:
+            raise ValueError("Raman working distance must be positive.")
+    return offset, distance
+
+
+def xy_reach(xy, limits, geometry):
+    offsets = geometry[0][:2] if geometry is not None else (0., 0.)
+    toolhead_xy = [round(value - offset, 3) for value, offset in zip(xy, offsets)]
+    bounds = {}
+    for axis, offset in zip("xy", offsets):
+        minimum, maximum = limits[axis]
+        low = max(REGISTERED_XY[0], minimum + offset)
+        high = min(REGISTERED_XY[1], maximum + offset)
+        bounds[axis] = [low, high] if low <= high else None
+    reachable = all(limits[axis][0] <= value <= limits[axis][1]
+                    for axis, value in zip("xy", toolhead_xy))
+    return {"reachable": reachable, "toolhead_xy_mm": toolhead_xy, "bounds_mm": bounds}
+
+
+def capture_reachability(stereo, request, *, with_pump, raman):
     pair, xy = current_cap(stereo, request)
-    z = checked_z(request.get("target_z"))
+    state, pose = read_stationary()
+    require_same_pose(pose, pair["before"])
+    limits = travel_limits(state)
+    profiles = read_tool_profiles() if with_pump or raman else {}
+    calibrated = calibrated_pumps(profiles) if with_pump else []
+    if with_pump:
+        tools = [f"pump_{channel}" for channel in pump_driver.CHANNELS if channel <= 2 or channel in calibrated]
+    else:
+        tools = ["raman_probe" if raman else "stock_nozzle"]
+    reachable_xy = {}
+    for tool in tools:
+        try:
+            geometry = None if tool == "stock_nozzle" else tool_offset(tool, profiles=profiles)
+            reachable_xy[tool] = xy_reach(xy, limits, geometry)
+        except ValueError as error:
+            reachable_xy[tool] = {"reachable": False, "error": str(error)}
+    return {"xy_reach": reachable_xy, "pump_offset_channels": calibrated}
+
+
+def recheck_tool(run):
+    if "tool" in run and tool_offset(run["tool"]) != run["tool_offset"]:
+        raise ValueError("The tool calibration changed. Review a fresh preview.")
+
+
+def prepare_route(stereo, request, *, with_pump=False, raman=False):
+    pair, xy = current_cap(stereo, request)
+    channel = cylinder_channel(request) if with_pump else None
+    tool = "raman_probe" if raman else f"pump_{channel}" if with_pump else None
+    geometry = tool_offset(tool) if tool else None
+    if with_pump and "use_tool_offset" in request and request["use_tool_offset"] is not (geometry is not None):
+        raise ValueError("The pump calibration changed since capture. Start a fresh run.")
+    reference_z = number(request.get("target_z"), "Reference printer Z")
+    if reference_z != round(reference_z, 3):
+        raise ValueError("Enter a printer Z with up to three decimal places.")
+    if raman:
+        if not 0 <= reference_z < TRAVEL_Z:
+            raise ValueError("Enter the physically verified absolute printer Z of the sample surface.")
+    else:
+        checked_z(reference_z)
+    nozzle_z = reference_z
+    if geometry is not None:
+        offset, distance = geometry
+        nozzle_z = round(reference_z + distance - offset[2], 3)
+    checked_z(nozzle_z)
     seconds = checked_duration(request.get("pulse_seconds")) if with_pump else None
     state, pose = read_stationary()
     require_same_pose(pose, pair["before"])
-    high = (*xy, TRAVEL_Z)
-    low = (*xy, z)
+    reach = xy_reach(xy, travel_limits(state), geometry)
+    nozzle_xy = reach["toolhead_xy_mm"]
+    if not reach["reachable"]:
+        label = pump_label(channel) if with_pump else "Raman probe" if raman else "Stock nozzle"
+        bounds = reach["bounds_mm"]
+        if any(span is None for span in bounds.values()):
+            available = "No XY range overlaps the registered bed."
+        else:
+            available = (f"Reachable range on the registered bed is X {bounds['x'][0]:g}–{bounds['x'][1]:g}, "
+                         f"Y {bounds['y'][0]:g}–{bounds['y'][1]:g} mm.")
+        raise ValueError(f"{label} cannot reach X {xy[0]:g}, Y {xy[1]:g} mm. "
+                         f"That requires toolhead X {nozzle_xy[0]:g}, Y {nozzle_xy[1]:g} mm. {available}")
+    high = (*nozzle_xy, TRAVEL_Z)
+    low = (*nozzle_xy, nozzle_z)
     legs = [((*CAMERA_POSE[:2], TRAVEL_Z), 5), (high, 10)]
     # As in the supervised run, approach the last 15 mm at reduced speed.
-    if z + 15 < TRAVEL_Z:
-        legs.append(((*xy, z + 15), 5))
+    if nozzle_z + 15 < TRAVEL_Z:
+        legs.append(((*nozzle_xy, round(nozzle_z + 15, 3)), 5))
     legs.extend([(low, 2), (high, 5), ((*HOME[:2], TRAVEL_Z), 10), (HOME, 5)])
     run = preview("review", request, state, pose, legs)
-    run.update(target_z=z, capture_id=pair["capture_id"], setup_id=pair["setup_id"],
+    run.update(target_z=reference_z, printer_target=low, capture_id=pair["capture_id"], setup_id=pair["setup_id"],
                reference_version=pair["reference_version"], cap_xy=xy,
                expires=pair["started"] + FRESH_SECONDS)
+    if tool:
+        run.update(tool=tool, tool_offset=geometry)
     if with_pump:
-        channel = cylinder_channel(request)
         run.update(pump_enabled=True, pulse_seconds=seconds, cylinder_pump_channel=channel)
-        return run, [("Printer", f"Review the approach to absolute printer Z {z:g} mm for {pump_label(channel)}. "
-                                 f"The pump stays off pending approval of one {seconds:g}-second pulse at the target. "
+        detail = ("The calibrated offset is applied. " if geometry else
+                  "Verify manual outlet alignment before moving. ")
+        return run, [("Printer", f"Review the approach for {pump_label(channel)} at toolhead Z {nozzle_z:g} mm. "
+                                 + detail + f"The pump stays off pending approval of one {seconds:g}-second pulse. "
                                  "Check the approach and return path. " + run["motion"])]
-    return run, [("Printer", f"Dry run to absolute printer Z {z:g} mm with the pump off. Check nozzle and tubing "
+    if raman:
+        run["raman_positioning"] = True
+        return run, [("Printer", f"Review the Raman probe approach at toolhead Z {nozzle_z:g} mm. "
+                                  "The printer will hold at the calibrated working distance until you return home. "
+                                  "Check clearance for all mounted tools. " + run["motion"])]
+    return run, [("Printer", f"Dry run to absolute printer Z {nozzle_z:g} mm with the pump off. Check nozzle and tubing "
                              "clearance above the cap and along the full path before approving. " + run["motion"])]
 
 
@@ -199,13 +316,18 @@ def approve_route(stereo, pump, request, run):
         raise ValueError("The dry-run preview expired. Start a fresh dry run.")
     if request.get("clearance_confirmed") is not True:
         raise ValueError("Confirm nozzle and tubing clearance for the displayed path before moving.")
-    if stage == "review" and checked_z(request.get("target_z")) != run["target_z"]:
+    if stage == "review" and number(request.get("target_z"), "Reference printer Z") != run["target_z"]:
         raise ValueError("The confirmed Z differs from the preview. Preview the new Z first.")
     with_pump = stage == "review" and run.get("pump_enabled") is True
+    with_raman = stage == "review" and run.get("raman_positioning") is True
+    park = with_pump or with_raman
     if with_pump:
         confirm_channel(request, run)
         if "pulse_seconds" in request and number(request["pulse_seconds"], "Pulse duration") != run["pulse_seconds"]:
             raise ValueError("The pulse duration differs from the preview.")
+
+    if stage == "review":
+        recheck_tool(run)
 
     # Consume this token before device I/O; uncertain motion must never be replayed.
     run["phase"] = "failed"
@@ -218,17 +340,19 @@ def approve_route(stereo, pump, request, run):
             if not matching_capture(pair, run):
                 raise ValueError("The camera setup or detected cylinder changed. Capture again.")
         messages.append(confirm_off(pump))
-        if with_pump and cylinder_channel(run) == 2:
+        if with_pump and cylinder_channel(run) > 1:
             # Check the installed controller again before dispatching the first approach leg.
-            pump.respond(["pump", "2", "firmware"])
+            pump.respond(["pump", str(cylinder_channel(run)), "firmware"])
+        if stage == "review":
+            recheck_tool(run)
         state = checked_stationary(run)
         if time.monotonic() >= run["expires"]:
             raise ValueError("The preview expired before motion began. Start a fresh run.")
-        dwell_at = (*run["cap_xy"], run["target_z"]) if stage == "review" and not with_pump else None
+        dwell_at = run["printer_target"] if stage == "review" and not park else None
         # The final three legs are the vertical lift, level traverse, and descent at home.
-        legs = run["legs"][:-3] if with_pump else run["legs"]
+        legs = run["legs"][:-3] if park else run["legs"]
         current = follow_route(run, legs, state, messages, dwell_at=dwell_at)
-        if with_pump:
+        if park:
             pending = {**run, "pose": current, "id": uuid4().hex, "dry_stage": "at_target", "phase": "awaiting",
                        "expires": time.monotonic() + PULSE_APPROVAL_SECONDS}
             try:
@@ -239,6 +363,9 @@ def approve_route(stereo, pump, request, run):
                 messages.append(("Printer", f"Reached the target, but the final check failed. {error} "
                                  "Inspect the setup and use Return without pulse to recheck OFF and position."))
                 return pending, messages
+            if with_raman:
+                messages.append(("Printer", "Raman probe in position. Select Return home when finished."))
+                return pending, messages
             messages.append(("Printer", f"Stationary at the confirmed Z with the pump off. Verify the outlet for "
                              f"{pump_label(cylinder_channel(run))} is aligned with the open receiver before "
                              "approving one pulse, or return without pumping."))
@@ -246,7 +373,7 @@ def approve_route(stereo, pump, request, run):
         messages.append(confirm_off(pump))
         run["phase"] = "completed"
         message = ("Ready to capture at the registered camera position." if stage == "prepare" else
-                   f"Dry run complete. Reached absolute Z {run['target_z']:g} mm and returned to {describe_position(HOME)}.")
+                   f"Dry run complete. Reached absolute Z {run['printer_target'][2]:g} mm and returned to {describe_position(HOME)}.")
         messages.append(("Printer", message))
     except (OSError, ValueError) as error:
         messages.append(("Printer", f"Dry run stopped. {error}"))
@@ -254,8 +381,10 @@ def approve_route(stereo, pump, request, run):
 
 
 def finish_pump_run(stereo, pump, request, run, *, dispense):
+    with_pump = bool(run and run.get("pump_enabled"))
     command = "approve cylinder pulse" if dispense else "return without pulse"
-    if (not run or run.get("dry_stage") != "at_target" or run.get("pump_enabled") is not True
+    if (not run or run.get("dry_stage") != "at_target" or (dispense and not with_pump)
+            or not (with_pump or run.get("raman_positioning"))
             or run["phase"] != "awaiting" or run["id"] != request.get("run_id")
             or run["thread_id"] != request.get("thread_id") or request.get("text") != command):
         raise ValueError("There is no matching at-target approval.")
@@ -267,7 +396,7 @@ def finish_pump_run(stereo, pump, request, run, *, dispense):
             raise ValueError("Confirm the open receiver, aligned outlet and pulse duration at the target.")
         if not {"target_z", "pulse_seconds"}.issubset(request):
             raise ValueError("Confirm the reviewed pulse duration and absolute Z for this run.")
-    if (("target_z" in request and checked_z(request["target_z"]) != run["target_z"])
+    if (("target_z" in request and number(request["target_z"], "Reference printer Z") != run["target_z"])
             or ("pulse_seconds" in request and number(request["pulse_seconds"], "Pulse duration") != run["pulse_seconds"])):
         raise ValueError("The pulse or Z differs from the reviewed approach.")
 
@@ -277,9 +406,11 @@ def finish_pump_run(stereo, pump, request, run, *, dispense):
         if not pair["finished"] or pair["reason"] or not matching_capture(pair, run):
             raise ValueError("The camera setup or detected cylinder changed.")
         checked_stationary(run)
+        recheck_tool(run)
         if run.get("pulse_unavailable") or time.monotonic() >= run["expires"]:
             raise ValueError("Pulse approval expired or was withdrawn before the pump could start.")
 
+    output = pump_label(cylinder_channel(run)) if with_pump else "all pumps"
     # Experiment's equipment lock serializes callers. Consume the token before the serial port opens.
     run["phase"] = "failed"
     messages = []
@@ -294,7 +425,7 @@ def finish_pump_run(stereo, pump, request, run, *, dispense):
         if not dispense and same_position(current["capture_pose"], HOME):
             run["phase"] = "completed"
             messages.append(("Printer", f"Already stationary at {describe_position(HOME)} with "
-                             f"{pump_label(cylinder_channel(run))} off."))
+                             f"{output} off."))
             return run, messages
         require_same_pose(current, run["pose"])
     except (OSError, ValueError) as error:
@@ -314,7 +445,7 @@ def finish_pump_run(stereo, pump, request, run, *, dispense):
         messages.append(confirm_off(pump))
         run["phase"] = "completed"
         messages.append(("Printer", f"Returned to {describe_position(HOME)} with "
-                         f"{pump_label(cylinder_channel(run))} off."))
+                         f"{output} off."))
     except (OSError, ValueError) as error:
         messages.append(("Printer", f"Return stopped. Inspect the printer before further motion. {error}"))
     return run, messages

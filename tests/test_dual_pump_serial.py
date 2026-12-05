@@ -99,3 +99,19 @@ class DualPumpSerialTests(unittest.TestCase):
             self.replies(done, "Pump OFF")
             self.chat.respond(["pump", "off"])
             self.assertEqual(self.writes(), [b"S"])
+
+    def test_expansion_pumps_require_v4_and_use_separate_pulse_bytes(self):
+        for channel, pulse_byte in ((3, b"Q0100\n"), (4, b"q0100\n")):
+            with self.subTest(channel=channel):
+                self.port.reset_mock()
+                self.replies("PUMP V3")
+                with self.assertRaisesRegex(ValueError, "requires PUMP V4"):
+                    self.chat.respond(["pump", str(channel), "pulse", "0.1"])
+                self.assertEqual(self.writes(), [b"?"])
+
+                self.port.reset_mock()
+                self.replies("PUMP V4", "D9 OFF D10 OFF D11 OFF D12 OFF",
+                             f"Pump {channel} ON", f"Pump {channel} DONE")
+                message, _ = self.chat.respond(["pump", str(channel), "pulse", "0.1"])
+                self.assertIn(f"pump {channel} output OFF", message)
+                self.assertEqual(self.writes(), [b"?", b"I", pulse_byte])

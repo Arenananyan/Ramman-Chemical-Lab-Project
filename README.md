@@ -34,11 +34,39 @@ The printer has its own Z zero. Enter the absolute printer Z you verified clears
 
 ### Cylinder run with a timed pump pulse
 
-In **Printer control**, select **Cylinder run · pump pulse**. After detection, choose **Pump 1 · D9** or **Pump 2 · D10** under **Cylinder pump**. Enter the verified absolute printer Z and the pulse duration (0.1–2 seconds). The approach preview shows the selected output. Both pumps stay off while the head travels to the cylinder and waits at the target.
+In **Printer control**, select **Cylinder run · pump pulse**. After detection, choose one of the four outputs under **Cylinder pump** and enter the pulse duration (0.1–2 seconds). For a calibrated outlet, enter its desired absolute Z and verify the corrected toolhead XYZ in the preview. Pumps 1 and 2 also support the original manual alignment workflow with an operator-verified toolhead Z. Pumps 3 and 4 require a measured offset for cylinder runs. All outputs stay off during positioning.
 
 At the target, check the selected pump’s outlet. It must be aligned over an open receiver or secured in a separate catch cup for a bench test. The camera measures the marked cylinder independently of the outlet. Confirm the receiver and approve the displayed duration to pulse that pump once. The desk waits for the Arduino to acknowledge OFF, lifts vertically and returns home. **Return without pulse** skips dispensing and uses the same return path. An expired pulse approval still permits this return.
 
 To rehearse this sequence with virtual devices, run `.venv/bin/python tests/serve_cylinder_dry_run.py --pair "/path/to/marked-pair.png"` with an original 3840 × 1080 replacement-bed capture. Open [the simulated desk](http://localhost:8770/) and choose **Cylinder run · pump pulse**.
+
+### Calibrate the pump outlets and Raman probe
+
+For the December 5 lab setup, copy [the four-pump calibration](profiles/tool-offsets.raman-20261205.json)
+to `profiles/tool-offsets.local.json` after verifying that the outlets are still mounted
+in their calibrated positions. For another setup, start from
+[the tool-offset template](profiles/tool-offsets.template.json). Each entry is independent.
+Leave unmeasured tools as `null`. Enter a measured pump entry as
+`{"tip_from_nozzle_mm": [dx, dy, dz]}`, with numbers in printer millimetres.
+
+Use the same fixed reference to measure the stock nozzle and each rigidly
+mounted outlet. Record the toolhead XYZ that aligns each tip with the reference.
+Subtract the tool-aligned XYZ from the stock-nozzle-aligned XYZ to get
+`[dx, dy, dz]`. The planner subtracts this vector from the requested outlet
+position to find the toolhead position. Repeat calibration if a tip or mount moves.
+After detection, the target form shows the selected tool's reachable XY range on the
+registered bed. The preview rejects targets whose corrected toolhead XY would exceed
+the printer's current travel limits.
+
+Use the Raman probe's optical axis for XY and the working-distance reference
+plane specified for its installed optic for Z. The `raman_probe` entry also
+requires `working_distance_mm`, the verified positive distance from that
+plane to the sample in the vertical setup. The planner uses
+`toolhead Z = sample surface Z + working distance − dz`.
+Use **Position Raman probe** in Printer control, capture the cylinder, and
+enter the physically verified absolute sample-surface Z at the target. Review
+clearance for all mounted tools. The printer holds position with the pumps off
+until **Return home** is approved.
 
 ### Registering a stereo measurement with the November bed
 
@@ -270,9 +298,10 @@ signal display, and CSV download using a mocked browser document and canvas.
 ## Arduino pump control
 
 Upload [timed_pump.ino](pump-control/timed_pump/timed_pump.ino) to the Arduino
-Nano (ATmega328P). Firmware V3 controls two active-low driver inputs, D9
-for pump 1 and D10 for pump 2. It drives both outputs HIGH at startup and
-allows only one pump to run at a time. It communicates over USB serial at
+Nano (ATmega328P). Firmware V4 maps pumps 1–4 to active-low driver inputs
+D9, D10, D11 and D12 respectively. Verify the pin mapping and driver polarity
+against the installed wiring before uploading. The sketch drives all four
+outputs HIGH at startup and allows one pump to run at a time. It communicates over USB serial at
 9600 baud. Close Arduino Serial Monitor
 before connecting with Python. From the repository root:
 
@@ -297,16 +326,16 @@ describes the output state. Measure the dispensed liquid separately.
 
 In Lab Agents, start `webcams/serve.py` with `PUMP_PORT` set to the Arduino
 serial device. Select **Printer control → Pump controls** and use **Read outputs**
-or type `pump status` to read the two control pins. Select **Pump 2 · D10**
+or type `pump status` to read the installed control pins. Select **Pump 2 · D10**
 to address the second pump. `pump 2 pulse 0.5` previews a half-second pulse
 and `approve pump 2 pulse` approves that preview. `pump 2 off` stops D10.
-`pump off` and **All pumps off** stop both outputs. The replacement-bed
+`pump off` and **All pumps off** stop every output. The replacement-bed
 cylinder run has its own pump selector in the target form. The original-bed
 loop uses pump 1 on D9.
 
 `pump firmware` reports the installed version. V1 supports D9 timed pulses,
-and V2 adds manual operation on D9. V3 supports both outputs and reads back
-their pin states. Manual operation expires within two seconds of the last
+and V2 adds manual operation on D9. V3 supports D9 and D10. V4 supports all
+four outputs and is required for pumps 3 and 4. Manual operation expires within two seconds of the last
 keepalive. The board times every pulse and accepts durations of 0.1–2 seconds.
 
 ## Experiment desk

@@ -26,16 +26,17 @@ On the replacement bed, the Cylinder dry run · pump off control uses the A/B/C/
 and reports the black dome mark's height above the paper when both cameras match it. The operator
 enters an absolute printer Z, previews and approves the lift, approach, descent and return home.
 For that approach with a timed pulse, direct the operator to Cylinder run · pump pulse in Printer control.
-After capture, the operator chooses Cylinder pump (Pump 1 on D9 or Pump 2 on D10), absolute Z,
-and pulse duration from 0.1 to 2 seconds. The preview names the selected pump. The head parks
-with both pumps off. At the target the operator checks that the selected pump's outlet is over an open receiver
+After capture, the operator chooses one of four pump outputs, Z, and a pulse duration from 0.1 to 2 seconds.
+The preview names the pump and applies its saved tip offset when calibrated. The head parks with all pumps off. At the target the operator checks that the selected pump's outlet is over an open receiver
 or secured in a catch cup, then approves the displayed pulse or selects Return without pulse.
 After the board acknowledges OFF, the head lifts and returns home. The camera tracks the cylinder;
 the operator verifies the dispensing outlet independently. Chat history cannot approve a pulse.
-The original-bed cylinder loop uses pump 1 (D9). Pump 2 (D10) requires PUMP V3.
-Pump status reads both V3 outputs. Pump off stops every output. For one pump use pump N on,
-pump N off, or pump N pulse SECONDS (0.1–2) with N=1 or 2. A numbered pulse requires
-approve pump N pulse in the same chat. The unnumbered legacy pump on (V2/V3) and pump pulse
+Position Raman probe uses its calibrated offset and positive working distance from the verified sample Z.
+The head holds at the target with pumps off until Return home. The original-bed cylinder loop uses pump 1.
+Pumps 1–4 use D9–D12. Pump 2 requires V3 or later. Pumps 3 and 4 require V4.
+Pump status reads the installed outputs. Pump off stops every output. For one pump use pump N on,
+pump N off, or pump N pulse SECONDS (0.1–2) with N=1 through 4. A numbered pulse requires
+approve pump N pulse in the same chat. The unnumbered legacy pump on and pump pulse
 SECONDS operate pump 1. The operator submits pump commands explicitly. Simulation and Live hardware have
 a start demo command and a separate position check. Approve pulse explicitly confirms the pulse."""
 CLIENT_ACTIONS = {"connect cameras", "capture pair", "detect object", "measure point"}
