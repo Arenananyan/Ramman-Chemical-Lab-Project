@@ -107,6 +107,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .sidebar-bottom { margin-top: auto; padding-top: 24px; }
 .run-settings { display: grid; gap: 10px; margin-bottom: 15px; }
 .run-settings label, .toolbar label { display: block; margin-bottom: 5px; color: var(--text-muted); font-size: 11px; }
+#pump-controls summary { cursor: pointer; }
+#pump-controls label { margin-top: 8px; }
+#pump-controls .actions { flex-wrap: wrap; gap: 5px; margin: 7px 0; }
+#pump-controls .button { padding: 5px 8px; }
+#manual-pulse-seconds { width: 100%; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--bg-raised); color: inherit; }
 select {
   width: 100%;
   padding: 8px;
@@ -267,6 +272,12 @@ tbody tr.selected th, tbody tr.selected td { color: var(--accent-deep); font-wei
 .live-controls { margin-top: 10px; }
 .check-label { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px; }
 .check-label input, .exposure input { accent-color: var(--accent-deep); }
+.dry-path { margin: 0 0 12px; padding-inline-start: 1.7em; font-variant-numeric: tabular-nums; }
+.dry-coordinates { font-family: var(--mono); }
+.dry-target { display: grid; gap: 10px; }
+.dry-target label { display: grid; gap: 6px; font-weight: 650; }
+.dry-target input, .dry-target select { width: 10em; max-width: 100%; padding: 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-raised); color: var(--text-main); font: inherit; }
+.dry-target small { color: var(--text-muted); }
 .camera-desk:not([open]) > summary { border-bottom: 0; }
 .camera-desk { margin-bottom: 18px; }
 .toolbar { display: grid; justify-items: start; gap: 6px; margin-bottom: 18px; }
@@ -304,7 +315,7 @@ tbody tr.selected th, tbody tr.selected td { color: var(--accent-deep); font-wei
 .composer-hint svg { color: var(--accent-deep); opacity: .55; }
 .send-button { flex: none; display: grid; place-items: center; width: 35px; height: 35px; padding: 0; border: 0; border-radius: 50%; color: var(--button-text); background: var(--accent-deep); }
 .send-button svg { width: 16px; height: 16px; }
-.composer-foot { display: flex; justify-content: space-between; gap: 8px; padding: 10px 15px 0; color: var(--text-muted); font-size: 9px; }
+.composer-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 15px 0; color: var(--text-muted); font-size: 9px; }
 .mascot-trigger {
   --mascot-size: 64px;
   position: absolute;

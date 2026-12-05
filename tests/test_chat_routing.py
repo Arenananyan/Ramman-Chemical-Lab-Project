@@ -45,6 +45,15 @@ class ConversationRoutingTest(unittest.TestCase):
             pump.assert_not_called()
         self.assertEqual(self.printer.submitted_scripts, [])
 
+    def test_status_flag_reads_current_printer_state(self):
+        with patch.object(self.app.assistant, "decide", side_effect=AssertionError("unexpected model call")):
+            self.assertIn("X 100.000", self.chat("status")["messages"][0]["text"])
+            self.printer.state["motion_report"]["live_position"][0] = 110
+            reading = self.chat("--status")
+        self.assertIn("X 110.000", reading["messages"][0]["text"])
+        self.assertIn("+00:00", reading["observed_at"])
+        self.assertEqual(self.printer.submitted_scripts, [])
+
     def test_pending_move_survives_chat_ambiguity_failure_retry_and_other_thread(self):
         preview = self.chat("Please move the head to X 101, Y 100, Z 5 at 5 mm/s")
         self.assertEqual(preview["phase"], "awaiting")

@@ -189,27 +189,33 @@ async function locateCaps(originals) {
   throw new Error(stereoText("Could not identify a matching cylinder cap in both views.", "Երկու պատկերներում համապատասխան կափարիչ չհայտնաբերվեց։"));
 }
 
-async function runStereoAction(action, {threadId, attach, onChange}) {
+async function runStereoAction(action, {threadId, attach, onChange, dryRunId}) {
   if (action === "camera") return stereoText("Camera setup opened.", "Տեսախցիկների կարգավորումները բաց են։");
   if (action === "connect cameras") { await connect(); return el("status").textContent; }
   let meta = currentStereo(threadId);
   if (action === "capture pair" || action === "detect object") {
+    if (dryRunId && resolution.value !== "preview") {
+      resolution.value = "preview";
+      if (sides.some(live)) await connect();
+    }
     if (!sides.every(live)) await connect();
     if (el("capture").disabled) throw new Error(el("status").textContent);
     const streamIds = sides.map(side => streams[side].getVideoTracks()[0].getSettings().deviceId || selects[side].value);
     meta = {id: crypto.randomUUID(), threadId, setupId: cameraSetupId, when: Date.now(),
       imageSize: resolution.value === "calibrated" ? [1024, 576] : [1920, 1080],
       order: Boolean(el("stereo-order")?.checked), reference: {}, picks: [null, null], points: []};
+    const dryContext = dryRunId ? {run_id: dryRunId, registration: "replacement-bed"} : {};
+    if (dryRunId) meta.registration = "replacement-bed";
     stereoCurrent = null;
     // Save photos even when the printer or the pose check is unavailable.
     let beginError = "";
     try {
-      await stereoPost("begin capture", {...stereoKeys(meta), image_size: meta.imageSize,
+      await stereoPost("begin capture", {...stereoKeys(meta), ...dryContext, image_size: meta.imageSize,
         camera_ids: streamIds, camera_order_verified: meta.order});
     } catch (error) { beginError = error.message; }
     const {pose, originals} = await captureOriginals(async () => {
       if (beginError) return {pose_error: beginError};
-      try { return await stereoPost("finish capture", stereoKeys(meta)); }
+      try { return await stereoPost("finish capture", {...stereoKeys(meta), ...dryContext}); }
       catch (error) { return {pose_error: error.message}; }
     });
     if (meta.setupId !== cameraSetupId) throw new Error("Camera setup changed. Capture a new pair.");
@@ -363,7 +369,8 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
   root.className = "stereo-attachment";
   root.setAttribute("aria-label", stereoText("Stereo capture", "Զույգ պատկերներ"));
   const active = currentStereo(threadId)?.id === meta.id;
-  const canPick = active && meta.order && !meta.poseError;
+  const dryCapture = meta.registration === "replacement-bed";
+  const canPick = active && meta.order && !meta.poseError && !dryCapture;
   const size = meta.imageSize;
   root.append(stereoElement("strong", stereoText("Stereo capture", "Զույգ պատկերներ") + " · " + size.join(" × ") +
     stereoText(" per view", " յուրաքանչյուր պատկերում")));
@@ -371,6 +378,8 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
     " · XYZ " + meta.pose.map(v => v.toFixed(2)).join(", ") + " mm"));
   if (meta.poseError) root.append(stereoElement("p", meta.poseError));
   if (meta.storageWarning) root.append(stereoElement("p", meta.storageWarning));
+  if (meta.apexPixels) root.append(stereoElement("small", stereoText("The crosses show the matched black dot.",
+    "Խաչերով նշված է երկու պատկերներում նույնականացված սև կետը։")));
   const selector = stereoElement("select");
   const labels = {point: stereoText("Measurement point", "Չափման կետ"), A: "A · X 0, Y −3 mm", B: "B · X 160, Y 40 mm", C: "C · X 2, Y 140 mm"};
   Object.entries(labels).forEach(([value, label]) => selector.add(new Option(label, value)));
@@ -387,7 +396,7 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
       "Սեղմեք նշագծի վրա, ապա դիպչեք խոշորացված հատվածին կամ սլաքներով ճշգրտեք մեկ պիքսելով։")));
     if (!meta.verified) root.append(selector);
     else selector.value = "point";
-  } else if (!meta.order) {
+  } else if (!dryCapture && !meta.order) {
     root.append(stereoElement("p", stereoText(
       "Detect cylinder checks camera order using the paper marks. For manual verification, the probe belongs on the right in the first view and on the left in the second.",
       "Գլանի հայտնաբերումը ստուգում է տեսախցիկների հերթականությունը թղթի հենակետերով։ Ձեռքով ստուգելիս զոնդն առաջին պատկերում պետք է լինի աջ կողմում, երկրորդում՝ ձախ։")));
@@ -415,7 +424,7 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
   const images = [];
   const downs = [];
   let selectionAction;
-  const markType = selector.value;
+  const markType = dryCapture ? "point" : selector.value;
   const picks = markType === "point" ? meta.picks : (meta.reference[markType] ||= [null, null]);
   const validSelection = () => meta.verified ? meta.picks.every(Boolean) :
     ["A", "B", "C"].every(mark => meta.reference[mark]?.every(Boolean));
@@ -457,6 +466,15 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
       }
     };
     mark();
+    const apex = meta.apexPixels?.[i];
+    if (apex) {
+      const cross = stereoElement("i");
+      cross.className = "apex-cross";
+      cross.setAttribute("aria-hidden", "true");
+      cross.style.left = (100 * (apex[0] + .5) / size[0]) + "%";
+      cross.style.top = (100 * (apex[1] + .5) / size[1]) + "%";
+      photo.append(cross);
+    }
     let picker;
     if (canPick) {
       const write = point => {
@@ -511,7 +529,7 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
   if (canPick && meta.verified) {
     selectionAction = addAction(stereoText("Measure selected point", "Չափել նշված կետը"), measure, !meta.picks.every(Boolean));
   }
-  if (active && analyze) addAction(stereoText("Detect cylinder in this pair", "Գտնել գլանն այս զույգում"), analyze, false);
+  if (active && analyze && !dryCapture) addAction(stereoText("Detect cylinder in this pair", "Գտնել գլանն այս զույգում"), analyze, false);
   stereoRecord(meta.id).then(record => {
     if (!root.isConnected) return;
     if (!record) throw new Error("Original frames are unavailable in this browser.");

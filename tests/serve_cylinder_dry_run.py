@@ -5,6 +5,7 @@ For another capture, preview and approve `move 100 222.94 200 5`.
 """
 from collections import deque
 from contextlib import ExitStack
+import argparse
 import os
 from pathlib import Path
 import re
@@ -25,7 +26,13 @@ from case_fit import project
 from measure_point import cameras_for_size, load_registration
 
 
-def cylinder_images():
+def cylinder_images(pair=None):
+    if pair:
+        combined = cv2.imread(str(pair))
+        if combined is None or combined.shape != (1080, 3840, 3):
+            raise ValueError("Choose an original 3840 × 1080 combined stereo image.")
+        return {f"/dry-run/{side}.png": cv2.imencode(".png", view)[1].tobytes()
+                for side, view in zip(("first", "second"), np.hsplit(combined, 2))}
     profile, calibration = load_registration()
     size = (1920, 1080)
     normal = np.array(profile["paper_plane_stereo"][:3])
@@ -51,13 +58,30 @@ class Board:
     """In-memory responses for the production pump driver's serial commands."""
     def __init__(self, device):
         self.replies = deque()
+        self.manual = None
 
     def write(self, data):
-        if re.fullmatch(rb"P[0-9]{4}\n", data):
-            self.replies.extend([b"Pump ON", b"Pump DONE"])
+        channel = 2 if data.islower() else 1
+        label = b"Pump 2" if channel == 2 else b"Pump"
+        if data == b"?":
+            self.replies.append(b"PUMP V3")
+        elif data == b"I":
+            first = b"ON" if self.manual == 1 else b"OFF"
+            second = b"ON" if self.manual == 2 else b"OFF"
+            self.replies.append(b"D9 " + first + b" D10 " + second)
+        elif data in (b"S", b"s"):
+            if data == b"S" or self.manual == 2:
+                self.manual = None
+            self.replies.append(label + b" OFF")
+        elif data in (b"O", b"o") and self.manual is None:
+            self.manual = channel
+            self.replies.append(label + b" ON")
+        elif data in (b"K", b"k") and self.manual == channel:
+            self.replies.append(label + b" ALIVE")
+        elif re.fullmatch(rb"[Pp][0-9]{4}\n", data) and self.manual is None and 100 <= int(data[1:5]) <= 2000:
+            self.replies.extend([label + b" ON", label + b" DONE"])
         else:
-            self.replies.append({b"?": b"PUMP V2", b"S": b"Pump OFF", b"O": b"Pump ON",
-                                 b"K": b"Pump ALIVE"}.get(data, b"ERR COMMAND"))
+            self.replies.append(b"ERR COMMAND")
         return len(data)
 
     def read_until(self, size):
@@ -100,7 +124,7 @@ class Handler(serve.WebcamHandler):
         if path in ("/", "/index.html"):
             index = (serve.WEB_ROOT / "index.html").read_text()
             index = index.replace("</head>", '<script src="/dry-run/cameras.js"></script></head>')
-            index = index.replace('<header class="topbar">', '<div style="text-align:center;background:#5a3200;color:white;padding:4px" role="note">Dry run · Փորձնական ռեժիմ <button type="button" id="dry-capture-pose">Preview capture pose · Նկարահանման դիրք</button></div><header class="topbar">')
+            index = index.replace('<header class="topbar">', '<div style="text-align:center;background:#5a3200;color:white;padding:4px" role="note">Simulated printer and pump · Տպիչի և պոմպի նմանակում <button type="button" id="dry-capture-pose">Preview capture pose · Նկարահանման դիրք</button></div><header class="topbar">')
             data, mime = index.encode(), "text/html; charset=utf-8"
         elif path == "/dry-run/cameras.js":
             data, mime = Path(__file__).with_name("dry_run_cameras.js").read_bytes(), "text/javascript"
@@ -116,6 +140,10 @@ class Handler(serve.WebcamHandler):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pair", type=Path, help="Use a saved Full HD combined camera pair for both virtual cameras")
+    args = parser.parse_args()
+    frames = cylinder_images(args.pair)
     printer = MockPrinter()
     for obj, field in (("motion_report","live_position"), ("toolhead","position"),
                        ("gcode_move","position"), ("gcode_move","gcode_position")):
@@ -129,7 +157,7 @@ def main():
         serve.experiment = DryRun()
         stack.callback(serve.experiment.pump.close)
         server = stack.enter_context(serve.ThreadingHTTPServer(("127.0.0.1", 8770), Handler))
-        server.frames = cylinder_images()
+        server.frames = frames
         print("Cylinder loop dry run at http://localhost:8770/", flush=True)
         try:
             server.serve_forever()

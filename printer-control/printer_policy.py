@@ -10,6 +10,7 @@ POSITION_TOLERANCE = 0.002
 # Arithmetic noise seen in the firmware's interpolated idle reports. Applies
 # only to telemetry; planned/rounded command targets retain strict bounds.
 REPORT_ROUNDOFF = 1e-9
+CLEAR_MESH_HINT = 'run ./printerctl mesh-clear and confirm CLEAR, then preview again'
 
 
 class SafetyError(ValueError):
@@ -159,7 +160,10 @@ def check_state(state, start_z=None, stationary=False, z_range=None, speed_limit
         if velocity > 0.001 or not same_position(live, queued):
             raise SafetyError('Printer is moving, has queued motion, or live status has not settled')
         if any(abs(a - b) > 1e-6 for a, b in zip(queued, machine)):
-            raise SafetyError('Toolhead and G-code positions disagree; check bed mesh with --status')
+            if (all(abs(a - b) <= 1e-6 for a, b in zip(queued[:2], machine[:2]))
+                    and mesh_active(state.get('bed_mesh'))):
+                raise SafetyError('Toolhead and G-code Z disagree with bed mesh active; ' + CLEAR_MESH_HINT)
+            raise SafetyError('Toolhead and G-code positions disagree. Check the printer coordinates before retrying.')
     return queued, live
 
 
@@ -241,8 +245,7 @@ def plan_absolute(state, target, speed, *, clearance_path=False):
         if firmware_speed <= 0 or speed > firmware_speed:
             raise SafetyError('Absolute speed exceeds firmware maximum velocity')
     if mesh_active(state.get('bed_mesh')):
-        raise SafetyError('Absolute movement requires an inactive bed mesh; '
-                          'run ./printerctl mesh-clear and confirm CLEAR, then preview again')
+        raise SafetyError('Absolute movement requires an inactive bed mesh; ' + CLEAR_MESH_HINT)
     minimum = xyz(state['toolhead']['axis_minimum'], 'Firmware minimum')
     maximum = xyz(state['toolhead']['axis_maximum'], 'Firmware maximum')
     for point in (requested, end):

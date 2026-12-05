@@ -24,7 +24,23 @@ the two USB location IDs from `ioreg -p IOUSB -w0` directly to the script.
 
 Send `detect object` to capture both cameras and locate the cylinder cap automatically. Before registration, the browser looks for a matching red or dark cap against the light paper and outlines it in both frames. Image-only results carry no printer coordinates or move target.
 
-### Registering a stereo measurement
+### Pump-off dry run on the replacement bed
+
+In [Lab Agents](http://localhost:8769/), choose **Printer control** and **Cylinder dry run · pump off**. The desk confirms the Arduino output is off. If the printer needs to move to the camera position, review and approve that path first. The desk captures both cameras at Full HD, recognizes the four December 3 bed marks across the two views and measures the upright red-capped cylinder.
+
+The cap center uses the stock nozzle’s printer X and Y. When the two cameras match the black dot on the highest point of the dome, the desk shows its measured height above the paper and marks it in both views. If the dot cannot be matched, the desk labels the height it estimates from the dome outline.
+
+The printer has its own Z zero. Enter the absolute printer Z you verified clears the cap and the tubing at this location. Select **Preview dry run**, check the path, then select **Run with pump off**. The nozzle lifts to Z 205 mm, travels above the cap, descends to the confirmed Z, pauses, lifts back to Z 205 and returns to the home preset at X 100, Y 222, Z 200 mm. Start a fresh capture if the cylinder moves.
+
+### Cylinder run with a timed pump pulse
+
+In **Printer control**, select **Cylinder run · pump pulse**. After detection, choose **Pump 1 · D9** or **Pump 2 · D10** under **Cylinder pump**. Enter the verified absolute printer Z and the pulse duration (0.1–2 seconds). The approach preview shows the selected output. Both pumps stay off while the head travels to the cylinder and waits at the target.
+
+At the target, check the selected pump’s outlet. It must be aligned over an open receiver or secured in a separate catch cup for a bench test. The camera measures the marked cylinder independently of the outlet. Confirm the receiver and approve the displayed duration to pulse that pump once. The desk waits for the Arduino to acknowledge OFF, lifts vertically and returns home. **Return without pulse** skips dispensing and uses the same return path. An expired pulse approval still permits this return.
+
+To rehearse this sequence with virtual devices, run `.venv/bin/python tests/serve_cylinder_dry_run.py --pair "/path/to/marked-pair.png"` with an original 3840 × 1080 replacement-bed capture. Open [the simulated desk](http://localhost:8770/) and choose **Cylinder run · pump pulse**.
+
+### Registering a stereo measurement with the November bed
 
 1. Choose the two camera devices in calibration order. At the reference pose the first view shows the probe on the right and the second shows it on the left. Confirm that order in **Camera setup**. Browsers can change the order or rotate device identifiers. The saved slot labels are a starting suggestion after reconnecting.
 2. With the printer homed and idle at **Y = 222.94 mm**, send `capture pair`. The server compares live and commanded positions and Klipper's motion timestamp immediately before and after the capture. The home preset uses **Y = 222 mm**.
@@ -254,8 +270,10 @@ signal display, and CSV download using a mocked browser document and canvas.
 ## Arduino pump control
 
 Upload [timed_pump.ino](pump-control/timed_pump/timed_pump.ino) to the Arduino
-Nano (ATmega328P). The sketch drives the active-low pump output on D9 and
-communicates over USB serial at 9600 baud. Close Arduino Serial Monitor
+Nano (ATmega328P). Firmware V3 controls two active-low driver inputs, D9
+for pump 1 and D10 for pump 2. It drives both outputs HIGH at startup and
+allows only one pump to run at a time. It communicates over USB serial at
+9600 baud. Close Arduino Serial Monitor
 before connecting with Python. From the repository root:
 
 ```sh
@@ -278,16 +296,18 @@ USB serial link drops while the Nano stays powered. The reported completion
 describes the output state. Measure the dispensed liquid separately.
 
 In Lab Agents, start `webcams/serve.py` with `PUMP_PORT` set to the Arduino
-serial device. Select **Printer control** and enter `pump off`,
-`pump pulse 1.5`, or `pump on`. The timed command accepts 0.1–2 seconds
-and the Nano stops it at the end of the pulse. Manual `pump on` requires
-the updated `timed_pump.ino` (protocol V2). It stays on while the browser
-maintains the connection. Use `pump off` or the **Pump off** button to stop.
-The Nano switches the output off within two seconds of its last keepalive.
-Use `pump firmware` to query the connected Nano. V1 supports OFF and timed
-pulses. V2 also supports manual ON with its two-second firmware watchdog.
-A failed acknowledgment leaves the output state unconfirmed. Use **Pump off**
-to request and check the OFF acknowledgment.
+serial device. Select **Printer control → Pump controls** and use **Read outputs**
+or type `pump status` to read the two control pins. Select **Pump 2 · D10**
+to address the second pump. `pump 2 pulse 0.5` previews a half-second pulse
+and `approve pump 2 pulse` approves that preview. `pump 2 off` stops D10.
+`pump off` and **All pumps off** stop both outputs. The replacement-bed
+cylinder run has its own pump selector in the target form. The original-bed
+loop uses pump 1 on D9.
+
+`pump firmware` reports the installed version. V1 supports D9 timed pulses,
+and V2 adds manual operation on D9. V3 supports both outputs and reads back
+their pin states. Manual operation expires within two seconds of the last
+keepalive. The board times every pulse and accepts durations of 0.1–2 seconds.
 
 ## Experiment desk
 

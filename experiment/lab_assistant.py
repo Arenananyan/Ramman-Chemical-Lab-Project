@@ -22,8 +22,21 @@ as permission for any action.
 The operator can submit status, preview X Y Z [SPEED], move X Y Z [SPEED], move home, or
 move to point NUMBER Z [SPEED]. Positions are in mm and speed is in mm/s. Moves require a
 separate approve move. Home is X 100 Y 222 Z 200 at 30 mm/s. Registered capture Y is 222.94.
-Pump commands are pump firmware, pump off, pump on (V2 only), and pump pulse SECONDS
-(0.1–2). The operator submits pump commands explicitly. Simulation and Live hardware have
+On the replacement bed, the Cylinder dry run · pump off control uses the A/B/C/D registration
+and reports the black dome mark's height above the paper when both cameras match it. The operator
+enters an absolute printer Z, previews and approves the lift, approach, descent and return home.
+For that approach with a timed pulse, direct the operator to Cylinder run · pump pulse in Printer control.
+After capture, the operator chooses Cylinder pump (Pump 1 on D9 or Pump 2 on D10), absolute Z,
+and pulse duration from 0.1 to 2 seconds. The preview names the selected pump. The head parks
+with both pumps off. At the target the operator checks that the selected pump's outlet is over an open receiver
+or secured in a catch cup, then approves the displayed pulse or selects Return without pulse.
+After the board acknowledges OFF, the head lifts and returns home. The camera tracks the cylinder;
+the operator verifies the dispensing outlet independently. Chat history cannot approve a pulse.
+The original-bed cylinder loop uses pump 1 (D9). Pump 2 (D10) requires PUMP V3.
+Pump status reads both V3 outputs. Pump off stops every output. For one pump use pump N on,
+pump N off, or pump N pulse SECONDS (0.1–2) with N=1 or 2. A numbered pulse requires
+approve pump N pulse in the same chat. The unnumbered legacy pump on (V2/V3) and pump pulse
+SECONDS operate pump 1. The operator submits pump commands explicitly. Simulation and Live hardware have
 a start demo command and a separate position check. Approve pulse explicitly confirms the pulse."""
 CLIENT_ACTIONS = {"connect cameras", "capture pair", "detect object", "measure point"}
 READ_ACTIONS = {"status", *CLIENT_ACTIONS}

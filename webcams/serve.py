@@ -57,7 +57,8 @@ class WebcamHandler(SimpleHTTPRequestHandler):
         if self.path in {"/experiment/chat", "/experiment/pump-keepalive", "/experiment/delete-thread"}:
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                limit = 128 if self.path == "/experiment/pump-keepalive" else 12 * 1024 * 1024
+                # Two Full HD camera PNGs, including their base64 encoding and JSON envelope.
+                limit = 128 if self.path == "/experiment/pump-keepalive" else 24 * 1024 * 1024
                 if not 0 < size <= limit:
                     raise ValueError("Experiment request is missing or too large.")
                 request = json.loads(self.rfile.read(size))
@@ -98,12 +99,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--simulation-only", action="store_true", help="Disable camera and live hardware controls")
+    parser.add_argument("--keep-camera-settings", action="store_true",
+                        help="Keep the existing exposure settings when restarting the desk")
     parser.add_argument("--scientist", choices=("auto", "codex"), default="auto",
                         help="Use Codex CLI for lab chat and the simulated decision, or Groq when configured")
     args = parser.parse_args()
     experiment = Experiment(simulation_only=args.simulation_only, use_codex=args.scientist == "codex")
     with ThreadingHTTPServer(("127.0.0.1", args.port), WebcamHandler) as server:
-        if not args.simulation_only:
+        if not args.simulation_only and not args.keep_camera_settings:
             ok, details = apply_exposure()
             print(f"Camera exposure {'applied' if ok else 'failed'}: {details}", flush=True)
         print(f"Experiment desk: http://localhost:{server.server_port}", flush=True)

@@ -129,6 +129,17 @@ class AbsolutePolicyTests(unittest.TestCase):
             with self.subTest(obj=obj, field=field), self.assertRaises(SafetyError):
                 plan_absolute(state, TARGET, 5)
 
+    def test_mesh_clear_guidance_requires_an_active_mesh_and_only_z_disagreement(self):
+        for profile, axis, needs_clear in [('default', 2, True), ('', 2, False), ('default', 0, False)]:
+            state = mock_state()
+            state['bed_mesh']['profile_name'] = profile
+            for field in ('position', 'gcode_position'):
+                state['gcode_move'][field][axis] += .0077125
+            with self.subTest(profile=profile, axis=axis):
+                with self.assertRaisesRegex(SafetyError, 'disagree') as error:
+                    plan_absolute(state, TARGET, 5)
+                self.assertEqual('mesh-clear' in str(error.exception), needs_clear)
+
     def test_homing_and_mesh_guard_during_horizontal_absolute_move(self):
         state = mock_state()
         prepared = plan_absolute(state, {'x': 110, 'y': 100, 'z': 5}, 5)

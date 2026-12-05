@@ -6,15 +6,16 @@
   <meta name="theme-color" content="#fdfefd">
   <title>Lab Agents · PhotonicsAI</title>
   <link rel="icon" href="assets/photonicsai-logo.png">
-  <link rel="stylesheet" href="style.css?v=chat-v2">
+  <link rel="stylesheet" href="style.css?v=cylinder-pump-selection">
   <script>
     try { document.documentElement.dataset.theme = localStorage.getItem("labTheme") === "dark" ? "dark" : "light"; } catch {}
   </script>
-  <link rel="stylesheet" href="stereo.css?v=cylinder-loop">
+  <link rel="stylesheet" href="stereo.css?v=bed-dry-run">
   <script src="app.js?v=chat-v2" defer></script>
   <script src="chat-history.js" defer></script>
-  <script src="stereo.js?v=cylinder-loop" defer></script>
-  <script src="experiment.js?v=cylinder-loop" defer></script>
+  <script src="stereo.js?v=bed-dry-run" defer></script>
+  <script src="dry-run.js?v=cylinder-pump-selection" defer></script>
+  <script src="experiment.js?v=cylinder-pump-selection" defer></script>
 </head>
 <body>
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -71,6 +72,24 @@
             <option value="live" data-label="Live hardware" disabled>Live hardware</option>
           </select>
         </div>
+        <details id="pump-controls" hidden>
+          <summary data-label="Pump controls">Pump controls</summary>
+          <label for="pump-channel" data-label="Pump output">Pump output</label>
+          <select id="pump-channel">
+            <option value="1" data-label="Pump 1 · D9">Pump 1 · D9</option>
+            <option value="2" data-label="Pump 2 · D10">Pump 2 · D10</option>
+          </select>
+          <div class="actions">
+            <button class="button secondary" type="button" id="manual-pump-on" data-label="Manual on">Manual on</button>
+            <button class="button secondary" type="button" id="manual-pump-off" data-label="Off">Off</button>
+          </div>
+          <label for="manual-pulse-seconds" data-label="Pulse duration (seconds)">Pulse duration (seconds)</label>
+          <input type="number" id="manual-pulse-seconds" min="0.1" max="2" step="0.001" value="0.5" required>
+          <div class="actions">
+            <button class="button secondary" type="button" id="manual-pulse-preview" data-label="Preview pulse">Preview pulse</button>
+            <button class="text-button" type="button" data-command="pump status" data-label="Read outputs">Read outputs</button>
+          </div>
+        </details>
         <div id="simulation-controls">
           <label for="simulation-layout" data-label="Vessel layout">Vessel layout</label>
           <select id="simulation-layout">
@@ -109,8 +128,8 @@
         <button id="stop-run" class="stop-run" type="button" aria-label="Stop simulation" disabled>
           <svg aria-hidden="true"><use href="#i-stop"></use></svg><span data-label="Stop simulation">Stop simulation</span>
         </button>
-        <button id="pump-off" class="stop-run" type="button" aria-label="Pump off" hidden>
-          <svg aria-hidden="true"><use href="#i-stop"></use></svg><span data-label="Pump off">Pump off</span>
+        <button id="pump-off" class="stop-run" type="button" aria-label="All pumps off" hidden>
+          <svg aria-hidden="true"><use href="#i-stop"></use></svg><span data-label="All pumps off">All pumps off</span>
         </button>
       </div>
     </header>
@@ -148,8 +167,9 @@
         <h2 id="printer-controls-title" class="card-heading" data-label="Printer control">Printer control</h2>
         <div class="card-body">
           <p data-label="Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed.">Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed.</p>
-          <p data-label="V1 and V2 support pump off and pulses of 0.1–2 seconds. Manual pump on requires V2 and stops when keepalive is lost.">V1 and V2 support pump off and pulses of 0.1–2 seconds. Manual pump on requires V2 and stops when keepalive is lost.</p>
-          <button class="button primary" type="button" data-command="run cylinder loop" data-label="Run cylinder loop">Run cylinder loop</button>
+          <button class="button primary" type="button" data-command="start cylinder dry run" data-label="Cylinder dry run · pump off">Cylinder dry run · pump off</button>
+          <button class="button secondary" type="button" data-command="start cylinder pump run" data-label="Cylinder run · pump pulse">Cylinder run · pump pulse</button>
+          <button class="button secondary" type="button" data-command="run cylinder loop" data-label="Original-bed cylinder loop · Pump 1 (D9)">Original-bed cylinder loop · Pump 1 (D9)</button>
           <button class="button secondary" type="button" data-command="status" data-label="Check status">Check status</button>
           <button class="button secondary" type="button" data-command="pump firmware" data-label="Read pump firmware">Read pump firmware</button>
         </div>
@@ -230,7 +250,12 @@
             <button class="button secondary" type="button" data-command="status" data-label="Check status">Check status</button>
           </div>
         </section>
-        <p class="composer-foot"><span id="experiment-records" data-label="Experiment records are saved locally.">Experiment records are saved locally.</span><span id="composer-reminder" data-label="Review the head position before pumping.">Review the head position before pumping.</span></p>
+        <div class="composer-foot">
+          <span id="experiment-records" data-label="Experiment records are saved locally.">Experiment records are saved locally.</span>
+          <button class="text-button" id="dry-shortcut" type="button" hidden data-command="start cylinder dry run" data-label="Cylinder dry run · pump off">Cylinder dry run · pump off</button>
+          <button class="text-button" id="pulse-shortcut" type="button" hidden data-command="start cylinder pump run" data-label="Cylinder run · pump pulse">Cylinder run · pump pulse</button>
+          <span id="composer-reminder" data-label="Review the head position before pumping.">Review the head position before pumping.</span>
+        </div>
       </div>
     </div>
   </div>

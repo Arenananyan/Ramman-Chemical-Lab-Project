@@ -120,11 +120,17 @@ class StereoSession:
                 or devices[0] == devices[1]):
             raise ValueError("Choose two distinct camera devices in calibration order.")
         setup = (keys["setup_id"], tuple(devices), size)
+        replacement = request.get("registration") == "replacement-bed"
+        if replacement and size != (1920, 1080):
+            raise ValueError("Use Full HD (1920 × 1080) for the replacement bed.")
         if setup != self.verified_setup or request.get("camera_order_verified") is not True:
             self.verified_setup = None
         self.revision += 1
         pair = {**keys, "setup": setup, "size": size, "order": request.get("camera_order_verified") is True,
                 "points": [], "reference_version": self.revision, "started": time.monotonic(), "finished": False, "reason": ""}
+        if replacement:
+            pair["dry_run_id"] = field_id(request, "run_id")
+            self.verified_setup = None
         self.pair = pair
         try:
             pair["before"] = capture_pose()
@@ -132,9 +138,7 @@ class StereoSession:
             pair["reason"] = str(error)
         return {"capture_id": keys["capture_id"]}
 
-    def finish(self, request, profile, calibration):
-        from reference_marks import reference_projections
-        from measure_point import require_capture_y
+    def finish(self, request, profile=None, calibration=None):
         pair = self.require_current(request)
         if pair["finished"]:
             raise ValueError("This pair was already captured.")
@@ -151,15 +155,44 @@ class StereoSession:
                 first_time, last_time = vector([before["motion_time"], after["motion_time"]], 2)
                 if first_time != last_time:
                     raise ValueError("Printer motion was scheduled during capture. Take another pair.")
-                require_capture_y(profile, before["capture_pose"][1])
-                require_capture_y(profile, after["capture_pose"][1])
+                if "dry_run_id" in pair:
+                    from replacement_bed import CAPTURE_XYZ
+                    if any(math.dist(p["capture_pose"], CAPTURE_XYZ) > POSE_TOLERANCE_MM for p in (before, after)):
+                        raise ValueError("Take a fresh pair at the replacement bed’s registered capture position.")
+                else:
+                    from measure_point import require_capture_y
+                    require_capture_y(profile, before["capture_pose"][1])
+                    require_capture_y(profile, after["capture_pose"][1])
             except ValueError as error:
                 pair["reason"] = (str(error) if "finite numbers" not in str(error)
                                   else "Printer motion timestamps are unavailable. Stationarity could not be verified.")
-        return {"capture_id": pair["capture_id"], "pose_error": pair["reason"],
-                "reference_projections": reference_projections(pair["size"], profile, calibration),
-                "capture_pose": pair.get("before", {}).get("capture_pose"),
-                "framing_verified": pair["setup"] == self.verified_setup}
+        result = {"capture_id": pair["capture_id"], "pose_error": pair["reason"],
+                  "capture_pose": pair.get("before", {}).get("capture_pose"),
+                  "framing_verified": pair["setup"] == self.verified_setup}
+        if "dry_run_id" not in pair:
+            from reference_marks import reference_projections
+            result["reference_projections"] = reference_projections(pair["size"], profile, calibration)
+        return result
+
+    def detect_dry_cap(self, request):
+        pair = self.require_current(request)
+        if not pair.get("dry_run_id") or pair["dry_run_id"] != request.get("run_id"):
+            raise ValueError("Capture a new replacement-bed pair for this dry run.")
+        if pair["reason"] or not pair["finished"]:
+            raise ValueError(pair["reason"] or "Finish capturing both images first.")
+        pair.pop("dry_cap_xy", None)
+        try:
+            import cv2
+            import numpy as np
+            from replacement_bed import detect_cap
+        except ImportError as error:
+            raise ValueError("Install vision/requirements.txt in the web server’s Python environment.") from error
+        try:
+            result = detect_cap(read_pair(request.get("frames"), pair["size"], cv2, np))
+        except (cv2.error, OSError) as error:
+            raise ValueError(f"Replacement-bed detection failed. {error}") from error
+        pair["dry_cap_xy"] = vector([result["x"], result["y"]], 2)
+        return result
 
     def verify_reference(self, pair, pixels, profile, calibration, frames=None):
         from reference_marks import reference_projections
@@ -225,6 +258,10 @@ class StereoSession:
         if intent == "begin capture":
             return self.begin(request)
         pair = self.require_current(request)
+        if "dry_run_id" in pair:
+            if intent == "finish capture" and pair["dry_run_id"] == request.get("run_id"):
+                return self.finish(request)
+            raise ValueError("Use the dry run controls for this replacement-bed capture.")
         try:
             import cv2
             from measure_point import load_registration, measure_point

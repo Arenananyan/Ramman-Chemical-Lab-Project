@@ -17,6 +17,10 @@
 .stereo-photo img:focus-visible {outline: 2px solid var(--accent, #317c58); outline-offset: 2px;}
 
 .cap-outline { position: absolute; border: 2px solid #63ff9b; border-radius: 50%; box-shadow: 0 0 0 1px #183e24; pointer-events: none; }
+.apex-cross {position: absolute; width: 17px; height: 17px; transform: translate(-50%, -50%); pointer-events: none; filter: drop-shadow(0 0 1px #000);}
+.apex-cross::before, .apex-cross::after {content: ""; position: absolute; background: #9bffff; outline: 1px solid #142f36;}
+.apex-cross::before {left: 0; top: 7px; width: 17px; height: 3px;}
+.apex-cross::after {left: 7px; top: 0; width: 3px; height: 17px;}
 
 .reference-guide {display: none; position: absolute; color: #ffdc62; font: bold 14px/1 sans-serif; text-shadow: 0 1px 2px black, 0 0 3px black; pointer-events: none; padding-left: 7px;}
 .reference-guide::before {content: ""; position: absolute; top: -3px; left: -3px; width: 6px; height: 6px; border: 1px solid #ffdc62; border-radius: 50%; box-shadow: 0 0 0 1px black;}

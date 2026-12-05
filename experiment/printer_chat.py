@@ -12,7 +12,7 @@ NUMBER = r"([+-]?(?:[0-9]+(?:\.[0-9]{1,3})?|\.[0-9]{1,3}))"
 MOVE_COMMAND = re.compile(rf"(move|preview) {NUMBER} {NUMBER} {NUMBER}(?: {NUMBER})?")
 DEFAULT_MOVE_SPEED = 5
 HOME_MOVE = "move 100 222 200 30"
-STATUS_COMMANDS = {"status", "position", "վիճակ", "դիրք"}
+STATUS_COMMANDS = {"status", "--status", "position", "վիճակ", "դիրք"}
 MOVE_REVIEW_COMMANDS = {"approve move", "cancel"}
 
 
