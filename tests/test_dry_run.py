@@ -1,4 +1,7 @@
 """All dry-run equipment calls in this module use the simulated printer and pump."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
@@ -12,6 +15,9 @@ from experiment.stereo_chat import StereoSession
 class DryRunTests(unittest.TestCase):
     def setUp(self):
         self.printer = MockPrinter()
+        directory = self.enterContext(TemporaryDirectory())
+        self.offsets = Path(directory) / "tool-offsets.local.json"
+        self.enterContext(patch.object(dry_run, "TOOL_OFFSETS", self.offsets))
         self.enterContext(patch("experiment.printer_chat.SSHPrinter", return_value=self.printer))
         self.enterContext(patch.dict("os.environ", {"PRINTER_ALLOW_MOTION": "1", "SSH_HOST": "test"}))
         self.pause = self.enterContext(patch("experiment.dry_run.time.sleep"))
@@ -86,6 +92,58 @@ class DryRunTests(unittest.TestCase):
                 self.approve(run, **changes)
         self.pump.respond.assert_not_called()
         self.assertEqual(self.printer.submitted_scripts, [])
+
+    def test_pump_four_offset_and_stale_calibration(self):
+        self.request.update(cylinder_pump_channel=4, pulse_seconds=0.5, use_tool_offset=True)
+        with self.assertRaisesRegex(ValueError, "Measure pump_4"):
+            dry_run.prepare_route(self.stereo, self.request, with_pump=True)
+        self.offsets.write_text(json.dumps({"pump_4": {"tip_from_nozzle_mm": [12, -4, -6]}}))
+        run, _ = dry_run.prepare_route(self.stereo, self.request, with_pump=True)
+        self.assertEqual(run["printer_target"], (119.92, 101.55, 96))
+
+        self.offsets.write_text(json.dumps({"pump_4": {"tip_from_nozzle_mm": [12, -4, -7]}}))
+        with self.assertRaisesRegex(ValueError, "calibration changed"):
+            self.approve(run)
+        self.assertEqual(self.printer.submitted_scripts, [])
+        self.pump.respond.assert_not_called()
+
+    def test_pump_one_reach_uses_current_travel_limits(self):
+        self.offsets.write_text(json.dumps({"pump_1": {"tip_from_nozzle_mm": [-43, -11, -10]}}))
+        self.printer.state["toolhead"]["axis_maximum"][:3] = [221, 223, 246]
+        self.request.update(cylinder_pump_channel=1, pulse_seconds=0.5, use_tool_offset=True)
+        self.stereo.pair["dry_cap_xy"] = [200, 0]
+        targets = dry_run.capture_reachability(self.stereo, self.request, with_pump=True, raman=False)
+        self.assertEqual(targets["xy_reach"]["pump_1"], {
+            "reachable": False, "toolhead_xy_mm": [243, 11], "bounds_mm": {"x": [0, 178], "y": [0, 200]},
+        })
+        with self.assertRaisesRegex(ValueError, r"Pump 1 .*toolhead X 243, Y 11.*X 0–178"):
+            dry_run.prepare_route(self.stereo, self.request, with_pump=True)
+        self.assertEqual(self.printer.submitted_scripts, [])
+        self.pump.respond.assert_not_called()
+
+        for point, expected in (([178, 0], (221, 11, 100)), ([0, 200], (43, 211, 100))):
+            with self.subTest(point=point):
+                self.stereo.pair["dry_cap_xy"] = point
+                preview, _ = dry_run.prepare_route(self.stereo, self.request, with_pump=True)
+                self.assertEqual(preview["printer_target"], expected)
+
+    def test_raman_working_distance_and_pump_off_return(self):
+        self.offsets.write_text(json.dumps({"raman_probe": {
+            "tip_from_nozzle_mm": [-9, 5, 2], "working_distance_mm": 12
+        }}))
+        self.request["target_z"] = 82
+        run, _ = dry_run.prepare_route(self.stereo, self.request, raman=True)
+        self.assertEqual(run["printer_target"], (140.92, 92.55, 92))
+        parked, _ = self.approve(run)
+        self.assertEqual(parked["dry_stage"], "at_target")
+        self.assertEqual(self.printer.state["toolhead"]["position"][:3], [140.92, 92.55, 92])
+        request = {**self.request, "text": "approve cylinder pulse", "run_id": parked["id"]}
+        with self.assertRaisesRegex(ValueError, "no matching"):
+            dry_run.finish_pump_run(self.stereo, self.pump, request, parked, dispense=True)
+        request["text"] = "return without pulse"
+        result, _ = dry_run.finish_pump_run(self.stereo, self.pump, request, parked, dispense=False)
+        self.assertEqual(result["phase"], "completed")
+        self.assertEqual(self.pump.respond.call_args_list, [call(["pump", "off"])] * 4)
 
     def test_pose_capture_revision_and_timeout_invalidate_approval(self):
         run, _ = dry_run.prepare_route(self.stereo, self.request)

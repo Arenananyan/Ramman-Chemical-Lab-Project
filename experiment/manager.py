@@ -29,20 +29,24 @@ START = {"start", "start demo", "run demo", "start experiment"}
 APPROVE = {"yes", "yes position is correct", "yes its right", "yes the position is right",
            "approve", "approve pulse", "position is correct"}
 REJECT = {"no", "no its wrong", "reject", "position is wrong", "cancel"}
-CYLINDER_START = {"start cylinder dry run", "start cylinder pump run"}
+CYLINDER_START = {"start cylinder dry run", "start cylinder pump run", "start raman positioning"}
 CYLINDER_COMMANDS = CYLINDER_START | {"approve dry preparation", "detect dry cylinder", "preview dry run",
                                       "approve dry run", "cancel dry run", "approve cylinder pulse",
                                       "return without pulse", "cylinder run status"}
-NUMBERED_PULSE = re.compile(r"pump ([12]) pulse (\S+)")
-PUMP_APPROVALS = {f"approve pump {channel} {action}" for channel in (1, 2) for action in ("pulse", "run")}
-PUMP_READS = {f"{prefix} {action}" for prefix in ("pump", "pump 1", "pump 2") for action in ("status", "firmware")}
-PUMP_STOPS = {"pump off", "pump 1 off", "pump 2 off"}
+NUMBERED_PULSE = re.compile(r"pump ([1-4]) pulse (\S+)")
+PUMP_PREFIXES = tuple(f"pump {channel} " for channel in pump_driver.CHANNELS)
+PUMP_APPROVALS = {f"approve {prefix}pulse" for prefix in PUMP_PREFIXES}
+PUMP_APPROVALS.update(f"approve pump {channel} run" for channel in (1, 2))
+PUMP_READS = {"pump status", "pump firmware"} | {
+    prefix + action for prefix in PUMP_PREFIXES for action in ("status", "firmware")
+}
+PUMP_STOPS = {"pump off"} | {prefix + "off" for prefix in PUMP_PREFIXES}
 
 
-def capture_stage(owner, with_pump):
+def capture_stage(owner, with_pump, raman=False):
     return {"id": uuid4().hex, "mode": "printer", "phase": "awaiting", "thread_id": owner,
             "dry_stage": "capture", "expires": time.monotonic() + dry_run.FRESH_SECONDS,
-            "pump_enabled": with_pump}
+            "pump_enabled": with_pump, "raman_positioning": raman}
 
 
 class Experiment:
@@ -126,7 +130,7 @@ class Experiment:
             intent not in CLIENT_ACTIONS or bool(request.get("capture_id")))
         if mode == "printer":
             pump_command = (intent in {"pump on", "pump off", "pump firmware", "pump status", "pump pulse", "pump run status"} |
-                            PUMP_APPROVALS or intent.startswith(("pump pulse ", "pump 1 ", "pump 2 ")))
+                            PUMP_APPROVALS or intent.startswith(("pump pulse ", *PUMP_PREFIXES)))
             exact = (internal or intent == GLASS_MOVE or intent.startswith("move to point ") or is_printer_command(intent) or pump_command
                      or intent in LOOP_START or intent in CYLINDER_COMMANDS or intent == PULSE_APPROVAL)
         else:
@@ -207,7 +211,7 @@ class Experiment:
                 if (pending and pending.get("loop_stage") and pending["phase"] == "awaiting"
                         and time.monotonic() <= pending["expires"] and intent != "pump firmware"):
                     raise ValueError("Use the cylinder loop pulse approval or cancel the loop before operating the pump.")
-                if intent.startswith(("pump 1 pulse", "pump 2 pulse", "pump 1 run", "pump 2 run")):
+                if intent.startswith(tuple(prefix + action for prefix in PUMP_PREFIXES for action in ("pulse", "run"))):
                     return self.preview_numbered_pulse(intent, request)
                 return self.pump_reply(intent)
             return self.respond(intent, request)
@@ -284,7 +288,7 @@ class Experiment:
         response = self.reply(None, ("Pump", message))
         if token:
             response["pump_token"] = token
-            response["manual_channel"] = 2 if intent == "pump 2 on" else 1
+            response["manual_channel"] = int(intent.split()[1]) if intent.startswith(PUMP_PREFIXES) else 1
         return response
 
     def preview_numbered_pulse(self, intent, request):
@@ -313,8 +317,8 @@ class Experiment:
                 raise ValueError("Use pump 2 pulse SECONDS, for example pump 2 pulse 0.5.")
             duration = dry_run.checked_duration(float(match[2]))
             settings = f"{duration:g} s"
-            if channel == 2:
-                support_query = ["pump", "2", "status"]
+            if channel > 1:
+                support_query = ["pump", str(channel), "status"]
         run = {"id": uuid4().hex, "mode": "printer", "phase": "awaiting", "thread_id": thread,
                "pump_channel": channel, "pulse_seconds": duration, "expires": time.monotonic() + 120}
         if power is not None:
@@ -378,7 +382,7 @@ class Experiment:
         if not owner:
             raise ValueError("Open a printer chat for the cylinder run.")
         if intent == "cylinder run status":
-            if run and run.get("pump_enabled") and run.get("thread_id") == owner:
+            if run and (run.get("pump_enabled") or run.get("raman_positioning")) and run.get("thread_id") == owner:
                 return self.reply(run)
             return self.reply(None)
         if intent in CYLINDER_START:
@@ -387,12 +391,15 @@ class Experiment:
             if os.environ.get("PRINTER_ALLOW_MOTION") != "1":
                 raise ValueError("Enable printer motion on the local server before starting a cylinder run.")
             with_pump = intent == "start cylinder pump run"
+            raman = intent == "start raman positioning"
+            if raman:
+                dry_run.tool_offset("raman_probe")
             off, _ = self.pump.respond(["pump", "off"])
             run, messages = dry_run.prepare_capture(request)
             if run is None:
-                run = capture_stage(owner, with_pump)
+                run = capture_stage(owner, with_pump, raman)
             else:
-                run["pump_enabled"] = with_pump
+                run.update(pump_enabled=with_pump, raman_positioning=raman)
             self.run = run
             return self.reply(run, ("Pump", off), *messages)
         if (not run or not run.get("dry_stage") or run["phase"] != "awaiting" or
@@ -419,7 +426,7 @@ class Experiment:
         if stage == "prepare" and intent == "approve dry preparation":
             self.run, messages = dry_run.approve_route(self.stereo, self.pump, request, run)
             if self.run["phase"] == "completed":
-                self.run = capture_stage(owner, run.get("pump_enabled", False))
+                self.run = capture_stage(owner, run.get("pump_enabled", False), run.get("raman_positioning", False))
             return self.reply(self.run, *messages)
         if stage == "capture":
             if intent == "begin capture" and request.get("registration") == "replacement-bed":
@@ -431,8 +438,13 @@ class Experiment:
                 x, y = measurement["x"], measurement["y"]
                 height = measurement["cap_height_above_paper_mm"]
                 mark = measurement.get("apex_mark")
+                reachability = dry_run.capture_reachability(
+                    self.stereo, request, with_pump=run.get("pump_enabled", False),
+                    raman=run.get("raman_positioning", False),
+                )
                 run.update(dry_stage="target", cap_xy=[x, y], capture_id=request["capture_id"],
-                           setup_id=request["setup_id"], cap_height_above_paper_mm=height, apex_mark=mark)
+                           setup_id=request["setup_id"], cap_height_above_paper_mm=height, apex_mark=mark,
+                           **reachability)
                 if mark:
                     height_summary = f"The black mark is {mark['height_above_paper_mm']:.1f} mm above the paper."
                 else:
@@ -450,7 +462,8 @@ class Experiment:
                 request = {**request, "cylinder_pump_channel": run["cylinder_pump_channel"]}
             if stage == "review" and "cylinder_power_percent" not in request and "cylinder_power_percent" in run:
                 request = {**request, "cylinder_power_percent": run["cylinder_power_percent"]}
-            review, messages = dry_run.prepare_route(self.stereo, request, with_pump=run.get("pump_enabled", False))
+            review, messages = dry_run.prepare_route(self.stereo, request, with_pump=run.get("pump_enabled", False),
+                                                     raman=run.get("raman_positioning", False))
             if review.get("pump_enabled"):
                 dry_run.check_pump_support(self.pump, review)
             review["cap_height_above_paper_mm"] = run["cap_height_above_paper_mm"]
@@ -460,7 +473,7 @@ class Experiment:
         if stage == "review" and intent == "approve dry run":
             self.run, messages = dry_run.approve_route(self.stereo, self.pump, request, run)
             return self.reply(self.run, *messages)
-        if stage == "at_target" and run.get("pump_enabled") and intent in {"approve cylinder pulse", "return without pulse"}:
+        if stage == "at_target" and intent in {"approve cylinder pulse", "return without pulse"}:
             self.run, messages = dry_run.finish_pump_run(self.stereo, self.pump, request, run,
                                                         dispense=intent == "approve cylinder pulse")
             return self.reply(self.run, *messages)
@@ -738,7 +751,8 @@ class Experiment:
         if run and run.get("dry_stage"):
             result["dry_stage"] = run["dry_stage"]
             for key in ("cap_xy", "cap_height_above_paper_mm", "apex_mark", "target_z", "pump_enabled",
-                        "cylinder_pump_channel", "cylinder_power_percent", "pulse_seconds", "capture_id", "setup_id"):
+                        "cylinder_pump_channel", "cylinder_power_percent", "pulse_seconds", "capture_id", "setup_id",
+                        "raman_positioning", "printer_target", "xy_reach", "pump_offset_channels"):
                 if key in run:
                     result[key] = run[key]
             if run["dry_stage"] == "at_target" and run["phase"] == "awaiting":

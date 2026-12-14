@@ -177,7 +177,14 @@
     1.602303656612432,
     1.1619088953077852
   ],
-  "paper_surface_printer_z_mm": null,
+  "paper_surface_printer_z_mm": 0.997,
+  "z_reference": {
+    "printer_xy_mm": [110.0, 110.0],
+    "shim_mm": 2.0,
+    "toolhead_z_mm": 2.996910222660667,
+    "gcode_z_mm": 3.007712528350673,
+    "bed_mesh_profile": "default"
+  },
   "mark_templates": "replacement-bed-20261203-marks.png",
   "measured_dome_height_above_paper_mm": 82.0,
   "description": "Replacement-bed registration for the stock-nozzle XY of the red-capped cylinder. Template columns are marks A through D. Rows are first and second camera."

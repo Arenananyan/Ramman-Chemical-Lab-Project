@@ -62,33 +62,47 @@ def cylinder_images(pair=None, *, slide=False):
 
 class Board:
     """In-memory responses for the production pump driver's serial commands."""
-    def __init__(self, device):
+    def __init__(self, device, version="PUMP V4"):
         self.replies = deque()
         self.manual = None
+        self.version = version
 
     def write(self, data):
-        channel = 2 if data.islower() else 1
-        label = b"Pump 2" if channel == 2 else b"Pump"
+        channels = pump.CHANNELS if self.version == "PUMP V4" else (1, 2)
         if data == b"?":
-            self.replies.append(b"PUMP V3")
+            self.replies.append(self.version.encode("ascii"))
         elif data == b"I":
-            first = b"ON" if self.manual == 1 else b"OFF"
-            second = b"ON" if self.manual == 2 else b"OFF"
-            self.replies.append(b"D9 " + first + b" D10 " + second)
-        elif data in (b"S", b"s"):
-            if data == b"S" or self.manual == 2:
-                self.manual = None
-            self.replies.append(label + b" OFF")
-        elif data in (b"O", b"o") and self.manual is None:
-            self.manual = channel
-            self.replies.append(label + b" ON")
-        elif data in (b"K", b"k") and self.manual == channel:
-            self.replies.append(label + b" ALIVE")
-        elif re.fullmatch(rb"[Pp][0-9]{4}\n", data) and self.manual is None and 100 <= int(data[1:5]) <= 2000:
-            self.replies.extend([label + b" ON", label + b" DONE"])
+            states = (f"D{8 + channel} {'ON' if self.manual == channel else 'OFF'}" for channel in channels)
+            self.replies.append(" ".join(states).encode("ascii"))
         else:
-            self.replies.append(b"ERR COMMAND")
+            self.write_output(data, channels)
         return len(data)
+
+    def write_output(self, data, channels):
+        if data == b"S":
+            self.manual = None
+            self.replies.append(b"Pump OFF")
+            return
+        for channel in channels:
+            index = channel - 1
+            if data == pump.OFF_COMMANDS[index]:
+                if self.manual == channel:
+                    self.manual = None
+                self.replies.append(pump.acknowledgement(channel, "OFF"))
+                return
+            if data == pump.ON_COMMANDS[index] and self.manual is None:
+                self.manual = channel
+                self.replies.append(pump.acknowledgement(channel, "ON"))
+                return
+            if data == pump.KEEPALIVE_COMMANDS[index] and self.manual == channel:
+                self.replies.append(pump.acknowledgement(channel, "ALIVE"))
+                return
+            pulse = re.fullmatch(rb"([PpQq])([0-9]{4})\n", data)
+            if (pulse and pulse[1].decode("ascii") == pump.PULSE_PREFIXES[index] and self.manual is None
+                    and 100 <= int(pulse[2]) <= 2000):
+                self.replies.extend(pump.acknowledgement(channel, state) for state in ("ON", "DONE"))
+                return
+        self.replies.append(b"ERR COMMAND")
 
     def read_until(self, size):
         return self.replies.popleft() + b"\n" if self.replies else b""

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#fdfefd">
   <title>Lab Agents · PhotonicsAI</title>
   <link rel="icon" href="assets/photonicsai-logo.png">
-  <link rel="stylesheet" href="style.css?v=slide-desk">
+  <link rel="stylesheet" href="style.css?v=slide-desk-pumps">
   <script>
     try { document.documentElement.dataset.theme = localStorage.getItem("labTheme") === "dark" ? "dark" : "light"; } catch {}
   </script>
@@ -16,8 +16,8 @@
   <script src="stereo.js?v=slide-desk" defer></script>
   <script src="drop-workspace.js" defer></script>
   <script src="slide-assistant.js" defer></script>
-  <script src="dry-run.js?v=mesh-preview" defer></script>
-  <script src="experiment.js?v=slide-desk" defer></script>
+  <script src="dry-run.js?v=tool-reach-pwm" defer></script>
+  <script src="experiment.js?v=slide-desk-pumps" defer></script>
 </head>
 <body>
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -80,6 +80,8 @@
           <select id="pump-channel">
             <option value="1" data-label="Pump 1">Pump 1</option>
             <option value="2" data-label="Pump 2">Pump 2</option>
+            <option value="3" data-label="Pump 3 · D11">Pump 3 · D11</option>
+            <option value="4" data-label="Pump 4 · D12">Pump 4 · D12</option>
           </select>
           <form id="pwm-run-form">
             <label for="pwm-direction" data-label="Direction">Direction</label>
@@ -97,9 +99,9 @@
             </div>
             <div class="actions">
               <button type="submit" class="button primary" id="pwm-preview" data-label="Preview run">Preview run</button>
-              <button type="button" class="button secondary" id="manual-pump-off" data-label="Stop selected pump">Stop selected pump</button>
             </div>
           </form>
+          <button type="button" class="button secondary" id="manual-pump-off" data-label="Stop selected pump">Stop selected pump</button>
           <details id="legacy-pump-controls">
             <summary data-label="Fixed-power controls">Fixed-power controls</summary>
             <label for="manual-pulse-seconds" data-label="Pulse duration (seconds)">Pulse duration (seconds)</label>
@@ -240,6 +242,7 @@
         <div class="card-body">
           <button class="button primary" type="button" data-command="start cylinder dry run" data-label="Cylinder dry run · pump off">Cylinder dry run · pump off</button>
           <button class="button secondary" type="button" data-command="start cylinder pump run" data-label="Cylinder run · pump pulse">Cylinder run · pump pulse</button>
+          <button class="button secondary" type="button" data-command="start raman positioning" data-label="Position Raman probe">Position Raman probe</button>
           <button class="button secondary" type="button" data-command="run cylinder loop" data-label="Original-bed cylinder loop · Pump 1">Original-bed cylinder loop · Pump 1</button>
           <button class="button secondary" type="button" data-command="status" data-label="Check status">Check status</button>
           <button class="button secondary" type="button" data-command="pump firmware" data-label="Read pump firmware">Read pump firmware</button>
@@ -288,6 +291,7 @@
           <span id="experiment-records" data-label="Experiment records are saved locally.">Experiment records are saved locally.</span>
           <button class="text-button" id="dry-shortcut" type="button" hidden data-command="start cylinder dry run" data-label="Cylinder dry run · pump off">Cylinder dry run · pump off</button>
           <button class="text-button" id="pulse-shortcut" type="button" hidden data-command="start cylinder pump run" data-label="Cylinder run · pump pulse">Cylinder run · pump pulse</button>
+          <button class="text-button" id="raman-shortcut" type="button" hidden data-command="start raman positioning" data-label="Position Raman probe">Position Raman probe</button>
           <span id="composer-reminder" data-label="Review the head position before pumping.">Review the head position before pumping.</span>
         </div>
       </div>

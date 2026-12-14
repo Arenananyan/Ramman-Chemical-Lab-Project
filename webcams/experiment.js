@@ -47,6 +47,10 @@ const armenian = {
   "Pump status unavailable. Check the run again.": "Պոմպի վիճակն անհասանելի է։ Կրկին ստուգեք գործարկումը։",
   "Fixed-power controls": "Ֆիքսված հզորությամբ կառավարում",
   "s": "վ",
+  "Pump 3 · D11": "Պոմպ 3 · D11",
+  "Pump 4 · D12": "Պոմպ 4 · D12",
+  "Toolhead Z": "Գլխիկի Z",
+  "Position Raman probe": "Դիրքավորել Ռամանի զոնդը",
   "Manual on": "Միացնել ձեռքով",
   "Off": "Անջատել",
   "Read outputs": "Ստուգել ելքերը",
@@ -54,10 +58,14 @@ const armenian = {
   "Preview pulse": "Նախադիտել իմպուլսը",
   "Approve pump 1 pulse": "Հաստատել պոմպ 1-ի իմպուլսը",
   "Approve pump 2 pulse": "Հաստատել պոմպ 2-ի իմպուլսը",
+  "Approve pump 3 pulse": "Հաստատել պոմպ 3-ի իմպուլսը",
+  "Approve pump 4 pulse": "Հաստատել պոմպ 4-ի իմպուլսը",
   "Cylinder pump": "Գլանի ցիկլի պոմպ",
   "The controller could not confirm the selected pump.": "Կառավարիչը չհաստատեց ընտրված պոմպը։",
   "Pump 1 · D9 is on": "Պոմպ 1 · D9 միացված է",
   "Pump 2 · D10 is on": "Պոմպ 2 · D10 միացված է",
+  "Pump 3 · D11 is on": "Պոմպ 3 · D11 միացված է",
+  "Pump 4 · D12 is on": "Պոմպ 4 · D12 միացված է",
   "Manual pump active": "Պոմպը ձեռքով միացված է",
   "Pump connection lost. Use pump off to confirm the output state.": "Պոմպի կապը կորել է։ Ելքի վիճակը հաստատելու համար գրիր pump off։",
   "Live hardware": "Իրական սարքեր",
@@ -253,7 +261,7 @@ function translate(text) {
   if (stopped) return `Arduino-ն հաստատեց ${stopped[1] === "all pumps" ? "բոլոր պոմպերի" : "պոմպ " + stopped[2] + "-ի"} կանգը։ Պոմպ ${stopped[2]}-ի գործարկումը դադարեցվել է։`;
   return text;
 }
-const pumpName = channel => translate(channel === 2 ? "Pump 2" : "Pump 1");
+const pumpName = channel => translate(pumpChannelLabel(channel));
 let historyEntries = [];
 let conversation = ChatHistory.create("simulation");
 let serviceConfig;
@@ -300,7 +308,7 @@ let manualPumpChannel = null;
 let pumpNeedsOff = false;
 const pendingPumpStops = new Set();
 let pumpEpoch = 0;
-const channelStopEpoch = [0, 0, 0];
+const channelStopEpoch = [0, 0, 0, 0, 0];
 let pwmPolling = false;
 const requests = new Map();
 const deleting = new Set();
@@ -635,6 +643,7 @@ function renderWorkspace() {
   el("printer-controls").hidden = !printer || hasConversation;
   el("dry-shortcut").hidden = !printer || !hasConversation;
   el("pulse-shortcut").hidden = !printer || !hasConversation;
+  el("raman-shortcut").hidden = !printer || !hasConversation;
   el("camera-panel").hidden = simulationOnly() || (!el("camera-panel").open && experimentMode.value !== "live");
   el("empty-state").hidden = hasConversation || !simulation;
   el("conversation").hidden = !hasConversation;
@@ -653,8 +662,10 @@ function renderWorkspace() {
   el("stop-run").setAttribute("aria-label", translate("Stop simulation"));
   el("pump-off").setAttribute("aria-label", translate("All pumps off"));
   el("pump-controls").hidden = !printer;
-  el("pwm-preview").disabled = el("manual-pump-on").disabled = el("manual-pulse-preview").disabled =
-    sending || awaiting || conversation.phase === "pulsing";
+  const pumpBusy = sending || awaiting || conversation.phase === "pulsing";
+  el("pwm-run-form").hidden = !supportsTimedPwm();
+  el("pwm-preview").disabled = pumpBusy || !supportsTimedPwm();
+  el("manual-pump-on").disabled = el("manual-pulse-preview").disabled = pumpBusy;
   el("send").disabled = sending;
   el("pump-off").hidden = !(pumpNeedsOff || printer);
   el("start-live").disabled = sending || awaiting || !el("live-confirmed").checked;
@@ -673,7 +684,7 @@ function renderWorkspace() {
   el("experiment-availability").textContent = availability || "";
   for (const button of document.querySelectorAll("[data-start-layout], [data-command]")) {
     button.disabled = sending || (awaiting && (button.dataset.startLayout ||
-      ["start demo", "start cylinder dry run", "start cylinder pump run"].includes(button.dataset.command)));
+      ["start demo", "start cylinder dry run", "start cylinder pump run", "start raman positioning"].includes(button.dataset.command)));
   }
   el("slide-chat-header").hidden = !printer;
   if (printer) {
@@ -816,7 +827,7 @@ function pumpDisplay(token, message = "", needsOff = false, channel = 1) {
   pumpNeedsOff = Boolean(token || needsOff);
   el("pump-off").hidden = !(pumpNeedsOff || isPrinter());
   el("pump-status").hidden = !(token || message);
-  el("pump-status").textContent = translate(token ? (channel === 2 ? "Pump 2 · D10 is on" : "Pump 1 · D9 is on") : message);
+  el("pump-status").textContent = translate(token ? "Pump " + channel + " · D" + (8 + channel) + " is on" : message);
   if (token) setTimeout(() => pumpHeartbeat(token), 500);
 }
 async function pumpHeartbeat(token) {
@@ -1059,7 +1070,7 @@ async function performTurn(thread, turn, chatOnly, approvalEvidence) {
         const stoppedSinceRequest = activationEpoch !== pumpEpoch || channelEpochs[channel] !== channelStopEpoch[channel];
         if (result.pump_token && !stoppedSinceRequest) pumpDisplay(result.pump_token, "", false, channel);
         if (!chatOnly && normalized === "pump off") pumpDisplay(null, turn.messages.at(-1)?.text, result.phase === "failed");
-        if (!chatOnly && /^pump [12] off$/.test(normalized)) {
+        if (!chatOnly && /^pump [1-4] off$/.test(normalized)) {
           const channel = Number(normalized.split(" ")[1]);
           withdrawPumpPreviews(channel);
           if (manualPumpChannel === channel) pumpDisplay(null, turn.messages.at(-1)?.text);
@@ -1102,7 +1113,7 @@ async function performTurn(thread, turn, chatOnly, approvalEvidence) {
     turn.status = "failed";
     turn.retryable = !dry && (error.retryable === true || (error.retryable === undefined && !turn.capture && !isDeviceCommand(text)));
     if (/^(?:There is no matching |No matching active dry run )/.test(error.message) &&
-        (dry || /^approve pump [12] (?:pulse|run)$/.test(normalized) || [clearMeshCommand, "cancel", "approve move", "approve loop pulse", "yes", "no"].includes(normalized))) {
+        (dry || /^approve pump (?:[1-4] pulse|[12] run)$/.test(normalized) || [clearMeshCommand, "cancel", "approve move", "approve loop pulse", "yes", "no"].includes(normalized))) {
       thread.approvalTurnId = null;
       thread.phase = "idle";
       thread.meshClearRequired = false;
@@ -1159,8 +1170,16 @@ el("stop-run").addEventListener("click", () => sendExperiment("no", "Stop simula
 el("pump-off").addEventListener("click", () => stopManualPump());
 el("manual-pump-on").addEventListener("click", () => sendExperiment("pump " + el("pump-channel").value + " on"));
 el("manual-pump-off").addEventListener("click", () => stopManualPump(Number(el("pump-channel").value)));
+function supportsTimedPwm() {
+  return ["1", "2"].includes(el("pump-channel").value);
+}
+el("pump-channel").addEventListener("change", () => {
+  if (!supportsTimedPwm()) el("legacy-pump-controls").open = true;
+  renderWorkspace();
+});
 el("pwm-run-form").addEventListener("submit", event => {
   event.preventDefault();
+  if (el("pwm-preview").disabled || !supportsTimedPwm()) return;
   const channel = el("pump-channel").value;
   const power = el("pwm-power").valueAsNumber * (el("pwm-direction").value === "reverse" ? -1 : 1);
   const seconds = el("pwm-seconds").valueAsNumber;

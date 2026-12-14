@@ -1,10 +1,14 @@
 """Exercise the marked-cylinder web chat workflow against recorded images and virtual devices."""
 from base64 import b64encode
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 import cv2
 
+from experiment import dry_run
 from experiment.experimenter import MockPrinter
 from experiment.manager import Experiment
 from experiment.pump_chat import pump
@@ -23,7 +27,10 @@ class CylinderPulseWebTests(TestCase):
         self.enterContext(patch("experiment.printer_chat.SSHPrinter", return_value=self.printer))
         self.enterContext(patch.dict("os.environ", {"PRINTER_ALLOW_MOTION": "1", "PUMP_PORT": "simulated"}))
         self.enterContext(patch("experiment.dry_run.time.sleep"))
-        board = Board("simulated")
+        board = self.board = Board("simulated", version="PUMP V3")
+        directory = self.enterContext(TemporaryDirectory())
+        self.offsets = Path(directory) / "tool-offsets.local.json"
+        self.enterContext(patch.object(dry_run, "TOOL_OFFSETS", self.offsets))
         original_write = board.write
         self.serial = []
 
@@ -251,4 +258,45 @@ class CylinderPulseWebTests(TestCase):
         result = self.send("approve dry run", run_id=review["run_id"], clearance_confirmed=True, target_z=85)
         self.assertEqual(result["phase"], "completed")
         self.assertEqual(self.position(), [100, 222, 200])
+        self.assertTrue(all(data == b"S" for data, _ in self.serial))
+
+    def test_calibrated_pump_four_pulses_only_at_corrected_target(self):
+        self.board.version = "PUMP V4"
+        self.offsets.write_text(json.dumps({"pump_4": {"tip_from_nozzle_mm": [12, 4, -7]}}))
+        run_id = self.detected()
+        parameters = {"cylinder_pump_channel": 4, "target_z": 95, "pulse_seconds": 0.5}
+        before = list(self.printer.submitted_scripts)
+        for power in (40, -100):
+            with self.subTest(power=power), self.assertRaisesRegex(ValueError, "pumps 1 and 2 only"):
+                self.send("preview dry run", run_id=run_id, use_tool_offset=True,
+                          cylinder_power_percent=power, **parameters)
+        self.assertEqual(self.printer.submitted_scripts, before)
+        preview = self.send("preview dry run", run_id=run_id, use_tool_offset=True, **parameters)
+        self.assertAlmostEqual(preview["printer_target"][0], preview["cap_xy"][0] - 12)
+        self.assertAlmostEqual(preview["printer_target"][1], preview["cap_xy"][1] - 4)
+        self.assertEqual(preview["printer_target"][2], 102)
+        parked = self.send("approve dry run", run_id=preview["run_id"], clearance_confirmed=True, **parameters)
+        self.assertEqual(parked["dry_stage"], "at_target")
+        pos = self.position()
+        self.assertEqual(pos, list(preview["printer_target"]))
+        result = self.send("approve cylinder pulse", run_id=parked["run_id"], receiver_confirmed=True, **parameters)
+        self.assertEqual(result["phase"], "completed")
+        self.assertEqual([(data, position) for data, position in self.serial if data[:1] in (b"P", b"p", b"Q", b"q")],
+                         [(b"q0500\n", pos)])
+
+    def test_raman_web_flow_holds_then_returns_without_pulse(self):
+        self.offsets.write_text(json.dumps({"raman_probe": {
+            "tip_from_nozzle_mm": [12, 4, 3], "working_distance_mm": 15
+        }}))
+        run_id = self.detected("start raman positioning")
+        preview = self.send("preview dry run", run_id=run_id, target_z=82)
+        self.assertTrue(preview["raman_positioning"])
+        self.assertEqual(preview["printer_target"][2], 94)
+        parked = self.send("approve dry run", run_id=preview["run_id"], target_z=82, clearance_confirmed=True)
+        self.assertEqual(parked["dry_stage"], "at_target")
+        self.assertEqual(self.position(), list(preview["printer_target"]))
+        status = self.send("cylinder run status")
+        self.assertTrue(status["raman_positioning"])
+        result = self.send("return without pulse", run_id=status["run_id"])
+        self.assertEqual(result["phase"], "completed")
         self.assertTrue(all(data == b"S" for data, _ in self.serial))

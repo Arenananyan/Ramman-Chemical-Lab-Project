@@ -3,6 +3,7 @@
 import argparse
 from contextlib import suppress
 import errno
+from itertools import product
 import math
 import re
 import struct
@@ -11,7 +12,13 @@ import time
 
 PWM_FIRMWARE = "TIMED PWM"
 PWM_BANNER = b"P1 or P2 power seconds; 0 stops both"
-LEGACY_VERSIONS = (b"PUMP V1", b"PUMP V2", b"PUMP V3")
+LEGACY_VERSIONS = (b"PUMP V1", b"PUMP V2", b"PUMP V3", b"PUMP V4")
+CHANNELS = (1, 2, 3, 4)
+PULSE_PREFIXES = "PpQq"
+ON_COMMANDS = (b"O", b"o", b"A", b"a")
+KEEPALIVE_COMMANDS = (b"K", b"k", b"B", b"b")
+OFF_COMMANDS = (b"S", b"s", b"T", b"t")
+
 
 class PumpError(Exception):
     """The Arduino did not confirm the expected command."""
@@ -75,13 +82,19 @@ def open_pump(device):
     return port
 
 
+def acknowledgement(channel, state):
+    label = "Pump" if channel == 1 else f"Pump {channel}"
+    return f"{label} {state}".encode("ascii")
+
+
 def stop(port):
     """Stop every output on the connected sketch."""
     if getattr(port, "pump_protocol", None) == PWM_FIRMWARE:
         pwm_stop(port)
         return
     send(port, b"S")
-    if expect(port, b"Pump OFF", b"Pump DONE", b"Pump 2 DONE") != b"Pump OFF":
+    finished = (acknowledgement(channel, "DONE") for channel in CHANNELS)
+    if expect(port, b"Pump OFF", *finished) != b"Pump OFF":
         expect(port, b"Pump OFF")
 
 
@@ -97,27 +110,31 @@ def firmware(port):
 
 
 def channel_firmware(port, channel):
-    if channel not in (1, 2):
-        raise ValueError("Select pump 1 (D9) or pump 2 (D10).")
+    if channel not in CHANNELS:
+        raise ValueError("Select a pump from 1 to 4.")
     version = firmware(port)
-    if channel == 2 and version not in ("PUMP V3", PWM_FIRMWARE):
-        raise PumpError(f"{version} controls D9 only. Pump 2 on D10 requires PUMP V3.")
+    if channel == 2 and version not in ("PUMP V3", "PUMP V4", PWM_FIRMWARE):
+        raise PumpError(f"{version} controls D9 only. Pump 2 on D10 requires PUMP V3 or later.")
+    if channel > 2 and version != "PUMP V4":
+        raise PumpError(f"Pump {channel} on D{8 + channel} requires PUMP V4.")
     return version
 
 
-def read_output_states(port):
+def read_output_states(port, version="PUMP V3"):
+    pins = range(9, 13 if version == "PUMP V4" else 11)
+    replies = (" ".join(f"D{pin} {state}" for pin, state in zip(pins, states)).encode("ascii")
+               for states in product(("OFF", "ON"), repeat=len(pins)))
     send(port, b"I")
-    return expect(port, b"D9 OFF D10 OFF", b"D9 ON D10 OFF", b"D9 OFF D10 ON",
-                  b"D9 ON D10 ON").decode("ascii")
+    return expect(port, *replies).decode("ascii")
 
 
-def output_status(port):
-    version = firmware(port)
+def output_status(port, channel=1):
+    version = channel_firmware(port, channel)
     if version == PWM_FIRMWARE:
         raise PumpError("The timed PWM sketch reports Accepted, Done and Stopped. It has no output-state query.")
-    if version != "PUMP V3":
-        raise PumpError("Reading both output states requires PUMP V3.")
-    return read_output_states(port)
+    if version not in ("PUMP V3", "PUMP V4"):
+        raise PumpError("Reading multiple output states requires PUMP V3 or later.")
+    return read_output_states(port, version)
 
 
 def stop_channel(port, channel):
@@ -125,18 +142,25 @@ def stop_channel(port, channel):
     version = channel_firmware(port, channel)
     if version == PWM_FIRMWARE:
         pwm_stop(port, channel)
-    elif channel == 2:
-        send(port, b"s")
-        if expect(port, b"Pump 2 OFF", b"Pump 2 DONE") == b"Pump 2 DONE":
-            expect(port, b"Pump 2 OFF")
-    elif version == "PUMP V3":
-        status = read_output_states(port)
-        if status == "D9 ON D10 ON":
-            raise PumpError("Both outputs unexpectedly report ON. Use pump off to stop both.")
-        if status == "D9 ON D10 OFF":
+        return
+    if channel > 1:
+        send(port, OFF_COMMANDS[channel - 1])
+        off = acknowledgement(channel, "OFF")
+        if expect(port, off, acknowledgement(channel, "DONE")) != off:
+            expect(port, off)
+    elif version in ("PUMP V3", "PUMP V4"):
+        status = read_output_states(port, version)
+        if status.split().count("ON") > 1:
+            raise PumpError("Multiple outputs unexpectedly report ON. Use pump off to stop all outputs.")
+        if status.startswith("D9 ON "):
             stop(port)
     else:
         stop(port)
+
+
+def require_idle_output(port, channel, version):
+    if channel > 1 and "ON" in read_output_states(port, version).split():
+        raise PumpError(f"End the current pump run before starting pump {channel}.")
 
 
 def start_manual(port, channel=1):
@@ -145,25 +169,24 @@ def start_manual(port, channel=1):
         raise PumpError("This PWM sketch requires a timed run. Select a power, direction and duration.")
     if version == "PUMP V1":
         raise PumpError("Upload the updated timed_pump.ino to enable manual ON. Timed pulses work with this firmware.")
-    if channel == 2 and read_output_states(port) != "D9 OFF D10 OFF":
-        raise PumpError("End the current pump run before starting pump 2.")
+    require_idle_output(port, channel, version)
     try:
-        send(port, b"O" if channel == 1 else b"o")
-        expect(port, b"Pump ON" if channel == 1 else b"Pump 2 ON")
+        send(port, ON_COMMANDS[channel - 1])
+        expect(port, acknowledgement(channel, "ON"))
     except (OSError, PumpError):
         with suppress(OSError, PumpError):
-            if channel == 2:
-                send(port, b"s")
+            if channel > 1:
+                send(port, OFF_COMMANDS[channel - 1])
             else:
                 stop(port)
         raise
 
 
 def keep_manual_on(port, channel=1):
-    if channel not in (1, 2):
-        raise ValueError("Select pump 1 (D9) or pump 2 (D10).")
-    send(port, b"K" if channel == 1 else b"k")
-    expect(port, b"Pump ALIVE" if channel == 1 else b"Pump 2 ALIVE")
+    if channel not in CHANNELS:
+        raise ValueError("Select a pump from 1 to 4.")
+    send(port, KEEPALIVE_COMMANDS[channel - 1])
+    expect(port, acknowledgement(channel, "ALIVE"))
 
 
 def pulse_duration_ms(seconds):
@@ -298,7 +321,8 @@ def finish_pwm(port, channel):
 
 def pulse(port, seconds, *, before_pulse=None, channel=1):
     duration_ms = pulse_duration_ms(seconds)
-    if channel_firmware(port, channel) == PWM_FIRMWARE:
+    version = channel_firmware(port, channel)
+    if version == PWM_FIRMWARE:
         if before_pulse is not None:
             before_pulse()
         start_pwm(port, channel, 100, duration_ms)
@@ -315,32 +339,31 @@ def pulse(port, seconds, *, before_pulse=None, channel=1):
         if not done:
             raise PumpError("The timed PWM completion message was missing. The Nano acknowledged the stop.")
         return True
-    if channel == 2 and read_output_states(port) != "D9 OFF D10 OFF":
-        raise PumpError("End the current pump run before starting pump 2.")
+    require_idle_output(port, channel, version)
     if before_pulse is not None:
         before_pulse()
     try:
-        prefix = "P" if channel == 1 else "p"
+        prefix = PULSE_PREFIXES[channel - 1]
         send(port, f"{prefix}{duration_ms:04d}\n".encode("ascii"))
-        expect(port, b"Pump ON" if channel == 1 else b"Pump 2 ON")
+        expect(port, acknowledgement(channel, "ON"))
         port.timeout = seconds + 1.0
-        expect(port, b"Pump DONE" if channel == 1 else b"Pump 2 DONE")
+        expect(port, acknowledgement(channel, "DONE"))
     except (OSError, PumpError, KeyboardInterrupt):
         # The Nano times the pulse even when the connection is unavailable.
         with suppress(OSError, PumpError):
-            send(port, b"S" if channel == 1 else b"s")
+            send(port, OFF_COMMANDS[channel - 1])
         raise
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="Arduino serial device")
-    parser.add_argument("--channel", choices=(1, 2), type=int,
-                        help="Select pump 1 or pump 2. With no channel, off stops both.")
+    parser.add_argument("--channel", choices=CHANNELS, type=int,
+                        help="Select a pump from 1 to 4. With no channel, off stops all pumps.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("off", help="Switch off the selected outputs and check the reply")
     commands.add_parser("firmware", help="Read the pump firmware version")
-    commands.add_parser("status", help="Read the commanded output states on PUMP V3")
+    commands.add_parser("status", help="Read the commanded output states")
     pulse_parser = commands.add_parser("pulse", help="Run a supervised timed pulse")
     pulse_parser.add_argument("seconds", type=float)
     args = parser.parse_args()
@@ -350,9 +373,9 @@ def main():
             if args.command == "firmware":
                 print(channel_firmware(port, args.channel or 1))
             elif args.command == "status":
-                print(output_status(port))
+                print(output_status(port, args.channel or 1))
             elif args.command == "pulse":
-                if args.channel != 2 and port.pump_protocol != PWM_FIRMWARE:
+                if args.channel in (None, 1) and port.pump_protocol != PWM_FIRMWARE:
                     stop(port)
                 pulse(port, args.seconds, channel=args.channel or 1)
                 print("Timed pulse completed (Nano reports pump off)")

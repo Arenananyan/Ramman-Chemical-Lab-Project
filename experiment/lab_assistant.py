@@ -27,20 +27,21 @@ On the replacement bed, the Cylinder dry run · pump off control uses the A/B/C/
 and reports the black dome mark's height above the paper when both cameras match it. The operator
 enters an absolute printer Z, previews and approves the lift, approach, descent and return home.
 For that approach with a timed pulse, direct the operator to Cylinder run · pump pulse in Printer control.
-After capture, the operator chooses pump 1 or 2, absolute Z,
-and pulse duration from 0.1 to 2 seconds. Timed PWM also supports power and direction.
-The preview shows the chosen settings. The head parks
-with both pumps off. At the target the operator checks that the selected pump's outlet is over an open receiver
-or secured in a catch cup, then approves the displayed pulse or selects Return without pulse.
-After the board acknowledges OFF, the head lifts and returns home. The camera tracks the cylinder;
-the operator verifies the dispensing outlet independently. Chat history cannot approve a pulse.
-The original-bed cylinder loop uses pump 1. Timed PWM and legacy V3 support pump 2 with different pin assignments.
-For the timed_pwm_pump sketch, open Pump controls, choose a channel, direction, power percentage
-and duration, and preview the run. For example pump 2 run -40 1.5 previews pump 2 in reverse at
-40% for 1.5 seconds. The operator submits approve pump 2 run after reviewing. This sketch has no output-state query.
-Pump status reads both legacy V3 outputs. Pump off stops every output. Legacy controls include pump N on,
-pump N off, or pump N pulse SECONDS (0.1–2) with N=1 or 2. A numbered pulse requires
-approve pump N pulse in the same chat. The unnumbered legacy pump on (V2/V3) and pump pulse
+After capture, the operator selects a supported pump, Z, and a pulse duration of 0.1 to 2 seconds.
+The preview applies the saved outlet offset when calibrated and shows the selected settings. The head parks
+with all pumps off. At the target the operator checks the selected outlet is over an open receiver or
+secured in a catch cup and either approves the displayed pulse or selects Return without pulse.
+The head lifts and returns home after OFF is acknowledged. The camera tracks the cylinder. The operator
+verifies the dispensing outlet independently. Chat history cannot approve a pulse.
+Position Raman probe uses its calibrated offset and positive working distance from the verified sample Z.
+The head holds at the target with pumps off until Return home. The original-bed cylinder loop uses pump 1.
+Timed PWM supports pumps 1 and 2. In Pump controls, choose a channel, direction, power percentage
+and duration. For example, pump 2 run -40 1.5 previews pump 2 in reverse at 40% for 1.5 seconds.
+The operator submits approve pump 2 run after reviewing. This sketch reports completion but has no output-state query.
+On fixed-power controllers V3 supports two outputs and V4 supports four on D9 through D12.
+Pump status reads the installed outputs. Pump off stops every output. Numbered fixed-power commands
+include pump N on, pump N off and pump N pulse SECONDS (0.1–2). A numbered pulse requires
+approve pump N pulse in the same chat. The unnumbered legacy pump on and pump pulse
 SECONDS operate pump 1. The operator submits pump commands explicitly. Simulation and Live hardware have
 a start demo command and a separate position check. Approve pulse explicitly confirms the pulse."""
 CLIENT_ACTIONS = {"connect cameras", "capture pair", "detect object", "detect glass", "measure point"}
