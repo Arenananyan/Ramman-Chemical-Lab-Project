@@ -28,7 +28,20 @@ In **Printer control**, send `detect glass` to capture a fresh Full HD pair, or 
 
 ### Pump-off dry run on the replacement bed
 
-In [Lab Agents](http://localhost:8769/), choose **Printer control** and **Cylinder dry run · pump off**. The desk confirms the Arduino output is off. If the printer needs to move to the camera position, review and approve that path first. The desk captures both cameras at Full HD, recognizes the four December 3 bed marks across the two views and measures the upright red-capped cylinder.
+For the December 12 A4Tech camera angles, run this from the repository root
+in your usual lab environment.
+
+```sh
+RAMAN_BED_PROFILE=vision/replacement-bed-20261212.json python3 webcams/serve.py --port 8769
+```
+
+The desk uses the December 3 registration when the variable is unset. Both
+registrations use Full HD images at X100 Y222.94 Z200 mm. The December 12 map
+uses the paper surface as Z zero. In one check with the 82 mm reference
+cylinder, the dome outline gave 82.7 mm and a separate stereo measurement of
+the black dot gave 80.2 mm above the paper.
+
+In [Lab Agents](http://localhost:8769/), choose **Printer control** and **Cylinder dry run · pump off**. The desk confirms the Arduino output is off. If the printer needs to move to the camera position, review and approve that path first. The desk captures both cameras at Full HD, looks for the four bed marks using the selected registration, and measures the upright red-capped cylinder.
 
 The cap center uses the stock nozzle’s printer X and Y. When the two cameras match the black dot on the highest point of the dome, the desk shows its measured height above the paper and marks it in both views. If the dot cannot be matched, the desk labels the height it estimates from the dome outline.
 

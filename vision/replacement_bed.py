@@ -1,5 +1,6 @@
-"""Measure the cylinder axis XY and dome height above the December 3 bed paper."""
+"""Measure the cylinder axis XY and dome height above the registered bed paper."""
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -10,7 +11,9 @@ from case_fit import project
 from stereo_scan import Camera
 
 
-PROFILE_PATH = Path(__file__).with_name("replacement-bed-20261203.json")
+PROFILE_PATH = Path(os.environ.get(
+    "RAMAN_BED_PROFILE", Path(__file__).with_name("replacement-bed-20261203.json")
+))
 CAPTURE_XYZ = (100.0, 222.94, 200.0)
 IMAGE_SIZE = (1920, 1080)
 
@@ -27,7 +30,7 @@ def load_registration():
             raise ValueError("Unexpected registration geometry.")
         return cameras, anchors, patches, float(profile["measured_dome_height_above_paper_mm"])
     except (OSError, KeyError, TypeError, ValueError, cv2.error) as error:
-        raise ValueError("The replacement-bed registration or its A/B/C/D reference images could not be loaded.") from error
+        raise ValueError(f"Could not load the replacement-bed registration and A/B/C/D templates from {PROFILE_PATH}.") from error
 
 
 def _mark_shift(gray, anchors, patches, camera_index):
