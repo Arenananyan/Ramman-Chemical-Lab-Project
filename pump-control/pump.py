@@ -195,7 +195,7 @@ def pulse_duration_ms(seconds):
     return round(seconds * 1000)
 
 
-def pwm_parameters(channel, power, seconds):
+def pwm_power(channel, power):
     if isinstance(channel, str) and channel in ("1", "2"):
         channel = int(channel)
     if type(channel) is not int or channel not in (1, 2):
@@ -204,6 +204,11 @@ def pwm_parameters(channel, power, seconds):
         power = int(power)
     if type(power) is not int or not 1 <= abs(power) <= 100:
         raise ValueError("Use a whole-number power from 1 to 100 percent, negative for reverse.")
+    return channel, power
+
+
+def pwm_parameters(channel, power, seconds):
+    channel, power = pwm_power(channel, power)
     try:
         seconds = float(seconds) if not isinstance(seconds, bool) else math.nan
     except (OverflowError, TypeError, ValueError):
@@ -221,7 +226,7 @@ def pwm_parameters(channel, power, seconds):
     return channel, power, ms
 
 
-def pwm_ack(port, expected):
+def pwm_ack(port, expected, *, running_channel=None):
     """Retain a sibling timer's asynchronous completion while awaiting a response."""
     deadline = time.monotonic() + port.timeout
     while True:
@@ -231,7 +236,10 @@ def pwm_ack(port, expected):
             if reply == expected:
                 return True
             if reply in (b"1 Done", b"2 Done"):
-                port.pwm_done.add(int(reply[:1]))
+                completed = int(reply[:1])
+                if completed == running_channel:
+                    raise PumpError(f"Pump {completed} reached its board deadline during renewal.")
+                port.pwm_done.add(completed)
                 if time.monotonic() < deadline:
                     continue
                 line = b""
@@ -286,7 +294,7 @@ def resync_pwm_stop(port, command):
     raise PumpError("No synchronized Stopped reply after a failed serial command.")
 
 
-def start_pwm(port, channel, power, duration_ms):
+def start_pwm(port, channel, power, duration_ms, *, renew=False):
     if type(duration_ms) is not int or not 1 <= duration_ms <= 0xffffffff:
         raise ValueError("PWM duration must be a positive integer number of milliseconds that fits the Arduino timer.")
     channel, power, ms = pwm_parameters(channel, power, duration_ms / 1000)
@@ -294,8 +302,10 @@ def start_pwm(port, channel, power, duration_ms):
         raise PumpError("Variable speed and reverse require timed_pwm_pump.ino.")
     command = f"P{channel} {power} {ms // 1000}.{ms % 1000:03d}\n".encode("ascii")
     try:
+        if renew and (channel in port.pwm_done or port.in_waiting):
+            raise PumpError("Unexpected serial data before PWM renewal. A fresh approval is required.")
         send(port, command)
-        pwm_ack(port, f"{channel} Accepted".encode("ascii"))
+        pwm_ack(port, f"{channel} Accepted".encode("ascii"), running_channel=channel if renew else None)
         port.pwm_done.discard(channel)
     except (OSError, PumpError, KeyboardInterrupt) as error:
         try:

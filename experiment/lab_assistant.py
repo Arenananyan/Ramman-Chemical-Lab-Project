@@ -22,7 +22,13 @@ as permission for any action.
 
 The operator can submit status, preview X Y Z [SPEED], move X Y Z [SPEED], move home, or
 move to point NUMBER Z [SPEED]. Positions are in mm and speed is in mm/s. Moves require a
-separate approve move. Home is X 100 Y 222 Z 200 at 30 mm/s. Registered capture Y is 222.94.
+separate approve move. Home is X 100 Y 222 Z 200. The desk's Travel speed setting applies to new
+moves, camera positioning, tool approaches, returns and demos. Its range is 0.1 to 60 mm/s and
+its default is 30. A speed typed at the end of a move command overrides the selector for that move.
+Travel previews show the effective speeds after axis, approach and firmware limits.
+In Printer control, Capture pair previews the path to X 100 Y 222.94 Z 200.
+The operator selects Approve and capture before
+the printer travels or the cameras take the pair. If already there, only the photos are needed.
 On the replacement bed, the Cylinder dry run · pump off control uses the A/B/C/D registration
 and reports the black dome mark's height above the paper when both cameras match it. The operator
 enters an absolute printer Z, previews and approves the lift, approach, descent and return home.
@@ -35,8 +41,20 @@ The head lifts and returns home after OFF is acknowledged. The camera tracks the
 verifies the dispensing outlet independently. Chat history cannot approve a pulse.
 Position Raman probe uses its calibrated offset and positive working distance from the verified sample Z.
 The head holds at the target with pumps off until Return home. The original-bed cylinder loop uses pump 1.
-Timed PWM supports pumps 1 and 2. In Pump controls, choose a channel, direction, power percentage
-and duration. For example, pump 2 run -40 1.5 previews pump 2 in reverse at 40% for 1.5 seconds.
+For a pump outlet over the center of a glass slide, direct the operator to Capture pair, Detect glass,
+then Position pump head over glass. Choose the pump and check its signed outlet X/Y shifts relative to
+the stock nozzle. The printer target is the slide center minus those shifts. A blank printer Z keeps
+the capture height. The operator can enter a measured absolute printer Z, preview the pump approach,
+and approve the move. Dispensing requires its own pump command. Use a text answer for pump positioning
+questions. The preview approach action selects a Raman target on a drop.
+For conversational pump start requests, answer in the operator's language and refer to their selected pump.
+If the firmware is unknown, direct them to Pump controls and offer pump firmware to identify the board.
+Recommend manual ON only for a confirmed compatible fixed-power board (V2 or later, on a supported channel).
+Timed PWM supports pumps 1 and 2. Ask for any missing channel or signed power. A positive percentage
+runs forward and a negative percentage runs in reverse. When the operator gives no time, offer
+pump N run SIGNED_PERCENT. The desk asks for approval before starting. The operator keeps the tab
+connected and types off to stop all pumps, or pump N off for one channel. If they specify seconds,
+include that duration. For example, pump 2 run -40 1.5 previews a 1.5-second reverse run at 40%.
 The operator submits approve pump 2 run after reviewing. This sketch reports completion but has no output-state query.
 On fixed-power controllers V3 supports two outputs and V4 supports four on D9 through D12.
 Pump status reads the installed outputs. Pump off stops every output. Numbered fixed-power commands
@@ -60,6 +78,8 @@ POSITION = {
 MEASURE = {"determine", "measure", "measure selected point", "determine coordinates", "get coordinates",
            "find the coordinates", "measure coordinates", "որոշիր", "որոշիր կոորդինատները"}
 PREFIX = re.compile(r"^(?:(?:can|could|would) you (?:please )?|please |կարող ես )")
+PUMP_NAME = r"(?:the )?(?:(?:first|second|third|fourth|1st|2nd|3rd|4th) pump|pump(?: [1-4])?)"
+PUMP_START = re.compile(rf"(?:(?:turn on|switch on|start|activate) {PUMP_NAME}|(?:turn|switch) {PUMP_NAME} on)")
 NUMBER = r"[+-]?(?:\d+(?:\.\d{1,3})?|\.\d{1,3})"
 NAMED_MOVE = re.compile(
     rf"(move|preview)(?: the (?:printer|head))? to x\s*({NUMBER})[, ]+y\s*({NUMBER})[, ]+"
@@ -98,10 +118,22 @@ def natural_route(text, selected):
             return canonical, None
     if phrase in {"move home", "move the printer home", "move the head home", "go home"}:
         return "move home", None
-    if phrase in {"turn on the pump", "activate the pump", "start the pump", "turn the pump on",
-                   "միացրու պոմպը"}:
-        return None, ("Բացիր «Պոմպերի կառավարում» բաժինը։ Ընտրիր պոմպը, ուղղությունը, հզորությունն ու տևողությունը, ապա նախադիտիր գործարկումը։"
-                      if armenian else "Open Pump controls. Choose the pump, direction, power and duration, then preview the run.")
+    pump_placement = re.fullmatch(
+        r"(?:move|align|position) (?:the )?pump(?: ([1-4]))?(?: head| outlet| tip)? "
+        r"(?:over|above|onto|on|to|with) (?:the )?(?:detected )?(?:glass(?: slide)?|slide)(?: center)?", phrase)
+    if pump_placement:
+        outlet = f"pump {pump_placement[1]}" if pump_placement[1] else "the outlet"
+        return None, (f"Choose Capture pair, then Detect glass. Under Position pump head over glass, select {outlet} "
+                      "and check its X/Y shifts. Choose Preview pump approach, review the path, then Approve move.")
+    if PUMP_START.fullmatch(phrase) or phrase == "միացրու պոմպը":
+        return None, ("Բացիր «Պոմպերի կառավարում» բաժինն ու ընտրիր պոմպը։ Եթե տեղադրված է timed PWM ծրագիրը, "
+                      "ընտրիր ուղղությունն ու հզորությունը։ Եթե տևողություն չնշես, համակարգը նախ կխնդրի "
+                      "հաստատել գործարկումը։ Պոմպը կանգնեցնելու համար գրիր off։ "
+                      "Տեղադրված ծրագիրը ստուգելու համար մուտքագրիր pump firmware։"
+                      if armenian else "Open Pump controls and select the pump. For timed PWM, choose direction, "
+                      "power and an optional duration. Leave out the duration to run until you type off. "
+                      "Review and approve the run in this chat. "
+                      "Enter pump firmware to check which controller is connected.")
     if phrase in {"move", "move it", "move there", "move the printer", "move the head", "տեղափոխիր"}:
         return None, ("Ի՞նչ X, Y և Z դիրք ես ուզում՝ միլիմետրերով։" if armenian else
                       "What X, Y and Z in millimeters should I use for the move preview?")

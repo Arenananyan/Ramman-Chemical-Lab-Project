@@ -1,8 +1,9 @@
 """Serial transcripts for the exact timed_pwm_pump sketch, without opening a device."""
 from collections import deque
 import unittest
+from unittest.mock import patch
 
-from experiment.pump_chat import pump
+from experiment.pump_chat import PumpChat, pump
 
 
 class SerialTranscript:
@@ -31,6 +32,62 @@ class SerialTranscript:
 
 
 class PwmSerialTests(unittest.TestCase):
+    def continuous(self, port):
+        controller = PumpChat()
+        with patch.dict("os.environ", {"PUMP_PORT": "memory"}), patch.object(pump, "open_pump", return_value=port), patch("experiment.pump_chat.Timer"):
+            run = controller.start_continuous(2, -65, before_pulse=lambda: self.assertEqual(port.writes, []))
+        return controller, run
+
+    def test_continuous_requires_fresh_approval_and_reuses_signed_board_watchdog(self):
+        port = SerialTranscript([b"2 Accepted\n", b"2 Accepted\n", b"Stopped\n", b"Stopped\n"])
+        controller, run = self.continuous(port)
+        self.assertFalse(controller.keepalive("different token"))
+        self.assertTrue(controller.keepalive(run.continuous_token))
+        with patch.dict("os.environ", {"PUMP_PORT": "memory"}):
+            controller.respond(["pump", "1", "off"])
+            self.assertIn("until stopped", controller.respond(["pump", "status"])[0])
+            controller.respond(["pump", "off"])
+        self.assertFalse(controller.keepalive(run.continuous_token))
+        controller.expire_continuous(run)
+        self.assertEqual(port.writes, [b"P2 -65 2.000\n", b"P2 -65 2.000\n", b"P1 0\n", b"0\n"])
+        self.assertEqual(run.phase, "cancelled")
+        self.assertTrue(port.closed)
+
+    def test_late_keepalive_cannot_restart_an_expired_or_uncertain_run(self):
+        for wake in ("late heartbeat", "expiry timer"):
+            with self.subTest(wake=wake):
+                port = SerialTranscript([b"2 Accepted\n", b"Stopped\n"])
+                controller, run = self.continuous(port)
+                run.lease_expires = 0
+                if wake == "late heartbeat":
+                    self.assertFalse(controller.keepalive(run.continuous_token))
+                else:
+                    controller.expire_continuous(run)
+                self.assertFalse(controller.keepalive(run.continuous_token))
+                self.assertEqual(run.phase, "failed")
+                self.assertEqual(port.writes, [b"P2 -65 2.000\n", b"P2 0\n"])
+                self.assertIsNone(controller.timed)
+
+    def test_ambiguous_renewal_attempts_only_stops_then_blocks_further_renewals(self):
+        port = SerialTranscript([b"2 Accepted\n", b""])
+        controller, run = self.continuous(port)
+        self.assertFalse(controller.keepalive(run.continuous_token))
+        writes = list(port.writes)
+        self.assertFalse(controller.keepalive(run.continuous_token))
+        self.assertEqual(port.writes, writes)
+        self.assertEqual(writes.count(b"P2 -65 2.000\n"), 2)
+        self.assertIs(controller.timed, run)
+        self.assertIn("stop unconfirmed", run.message)
+
+    def test_queued_completion_prevents_renewal_from_starting_motor_again(self):
+        port = SerialTranscript([b"2 Accepted\n", b"2 Done\n", b"Use P1 or P2\n", b"Stopped\n", b"Stopped\n"])
+        controller, run = self.continuous(port)
+        port.in_waiting = 7
+        self.assertFalse(controller.keepalive(run.continuous_token))
+        self.assertEqual(port.writes.count(b"P2 -65 2.000\n"), 1)
+        self.assertEqual(run.phase, "failed")
+        self.assertIsNone(controller.timed)
+
     def test_exact_boot_banner_or_two_non_actuating_replies_identify_pwm(self):
         port = SerialTranscript(startup=pump.PWM_BANNER + b"\r\n")
         self.assertEqual(pump.identify_board(port), pump.PWM_FIRMWARE)

@@ -101,7 +101,7 @@ function loadInspectionPhotos(meta) {
   return inspectionPhotos.pending;
 }
 
-function inspectionView(meta, index, selected, select, pulseAt) {
+function inspectionView(meta, index, selected, select, pulseAt, reach) {
   const figure = dropElement("figure", "slide-figure");
   const stage = dropElement("div", "slide-view");
   const side = sides[index];
@@ -119,7 +119,7 @@ function inspectionView(meta, index, selected, select, pulseAt) {
     }
     return figure;
   }
-  const [x, y, w, h] = inspectionCrop(meta.imageSize, meta.glassOutlines?.[index]);
+  const [x, y, w, h] = inspectionCrop(meta.imageSize, reach ? null : meta.glassOutlines?.[index]);
   const img = dropElement("img", "slide-image");
   img.alt = stereoText("Captured slide, camera ", "Ապակու նկար, տեսախցիկ ") + (index+1);
   Object.assign(img.style, {width: (100*meta.imageSize[0]/w)+"%", height: (100*meta.imageSize[1]/h)+"%",
@@ -132,6 +132,7 @@ function inspectionView(meta, index, selected, select, pulseAt) {
       stereoText("Original frame unavailable. Capture again.", "Բնօրինակը հասանելի չէ։ Կրկին նկարեք։")));
   });
   if (analysisInFlight.has(meta.id)) stage.classList.add("is-analyzing");
+  if (reach?.bedPolygons) stage.append(pumpReachOverlay(meta.imageSize, reach, index));
   if (meta.glassOutlines?.[index]) {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
@@ -221,10 +222,12 @@ function dropResults(meta, selected, select) {
 }
 
 let highlightedDrop = null, highlightTime = 0;
-function renderSlideWorkspace(root, thread, {select, pending = false}) {
+function renderSlideWorkspace(root, thread, {select, pending = false, reach = null}) {
   const focused = root.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
+  const headingSlot = root.querySelector(".slide-inspection-heading") || root;
+  const bodySlot = root.querySelector(".slide-inspection-body") || root;
   root.hidden = thread.mode !== "printer";
-  if (root.hidden) { clearInspectionPhotos(); root.replaceChildren(); return; }
+  if (root.hidden) { clearInspectionPhotos(); headingSlot.replaceChildren(); bodySlot.replaceChildren(); return; }
   const meta = slideCapture(thread);
   if (!meta) clearInspectionPhotos();
   const selected = meta?.drops?.find(d => d.id === meta.selectedDropId);
@@ -262,15 +265,17 @@ function renderSlideWorkspace(root, thread, {select, pending = false}) {
   info.append(heading);
   if (meta) info.append(dropElement("small", "", isActive ? stereoText("Current pair", "Ընթացիկ զույգ") : stereoText("Saved pair", "Պահված զույգ")));
   const views = dropElement("div", "slide-view-pair");
-  for (let i=0; i<2; i++) views.append(inspectionView(meta, i, selected, select, highlightTime));
+  for (let i=0; i<2; i++) views.append(inspectionView(meta, i, selected, select, highlightTime, reach));
   const note = dropElement("p", "slide-next", pending ? stereoText("Review the pending action in the assistant.", "Դիտեք հաստատման սպասող գործողությունը օգնականում։")
                                                      : inspectionHint(meta, selected, fresh));
   note.setAttribute("role", "status");
   root.setAttribute("aria-label", stereoText("Slide inspection", "Ապակու դիտարկում"));
-  root.replaceChildren(header, steps, info, views);
-  if (Array.isArray(meta?.drops)) root.append(dropResults(meta, selected, select));
-  root.append(note);
-  if (meta?.calibrationError) root.append(dropElement("p", "slide-next", slideErrorText(meta.calibrationError)));
+  bodySlot.replaceChildren();
+  headingSlot.replaceChildren(header, steps, info);
+  bodySlot.append(views);
+  if (Array.isArray(meta?.drops)) bodySlot.append(dropResults(meta, selected, select));
+  bodySlot.append(note);
+  if (meta?.calibrationError) bodySlot.append(dropElement("p", "slide-next", slideErrorText(meta.calibrationError)));
   if (focused) Array.from(root.querySelectorAll("button")).find(btn => btn.getAttribute("aria-label") === focused)?.focus({preventScroll: true});
 }
 

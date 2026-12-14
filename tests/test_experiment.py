@@ -27,6 +27,20 @@ class SimulationTest(unittest.TestCase):
     def answer(self, text, run_id):
         return self.app.chat({"text": text, "run_id": run_id})
 
+    def test_demo_movement_uses_selected_travel_speed_and_firmware_caps(self):
+        for requested, xy, z in ((7.5, 7.5, 7.5), (52, 30, 14)):
+            with self.subTest(requested=requested):
+                printer = MockPrinter()
+                printer.state["motion_limits"]["max_z_velocity"] = 14
+                with patch("experiment.experimenter.MockPrinter", return_value=printer):
+                    started = self.app.chat({"text": "start demo", "mode": "simulation",
+                                             "travel_speed_mm_s": requested})
+                self.assertEqual(started["phase"], "awaiting")
+                lines = printer.submitted_scripts[0].splitlines()
+                self.assertEqual([line.split(" F")[1] for line in lines if line.startswith("G1 ")],
+                                 [f"{rate * 60:.6f}" for rate in (z, xy, z)])
+                self.answer("no", started["run_id"])
+
     def test_layouts_move_to_shorter_vessel_and_pulse_once_after_approval(self):
         for layout, vessel, x in (("short-left", "A", 55), ("short-right", "B", 155)):
             with self.subTest(layout=layout):
@@ -222,14 +236,16 @@ class SimulationTest(unittest.TestCase):
 
     def test_existing_live_workflow_keeps_approval_between_mock_motion_and_pump(self):
         app = Experiment(runs_dir=self.runs_dir)
+        printer = MockPrinter()
         with patch("experiment.manager.load_profile", return_value={"clearance_z_mm": 60}), patch(
-            "experiment.experimenter.SSHPrinter", return_value=MockPrinter()
+            "experiment.experimenter.SSHPrinter", return_value=printer
         ), patch(
             "experiment.experimenter.locate", return_value=([35, 25, 30], [135, 125, 40])
         ), patch("experiment.experimenter.command") as pump:
-            started = app.chat({"text": "start demo", "mode": "live", "verified_setup": True})
+            started = app.chat({"text": "start demo", "mode": "live", "verified_setup": True, "travel_speed_mm_s": 7.5})
             self.assertEqual(started["phase"], "awaiting")
             self.assertEqual(app.run["target"], [135, 125, 40])
+            self.assertEqual(printer.submitted_scripts[0].count("F450.000000"), 3)
             pump.assert_not_called()
 
             with self.assertRaisesRegex(ValueError, "different mode"):

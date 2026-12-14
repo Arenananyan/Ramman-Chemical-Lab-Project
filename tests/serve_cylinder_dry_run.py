@@ -1,7 +1,7 @@
 """Run the Lab Agents cylinder loop on localhost:8770 with synthetic equipment.
 
 Detect the object, preview the approach, approve the pulse and return home.
-For another capture, preview and approve `move 100 222.94 200 5`.
+For another capture, preview and approve `move 100 222.94 200`.
 """
 from collections import deque
 from contextlib import ExitStack
@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "webcams"))
 import serve
 from experiment.experimenter import MockPrinter
+from experiment.glass_pump import calibration_info
 from experiment.manager import Experiment
 from experiment.pump_chat import pump
 from case_fit import project
@@ -126,7 +127,20 @@ class TimedPWMBoard(Board):
         self.timeout = .5
         self.deadlines = {}
 
+    def queue_completions(self):
+        now = time.monotonic()
+        for channel, deadline in list(self.deadlines.items()):
+            if now >= deadline:
+                self.replies.append(f"{channel} Done".encode("ascii"))
+                del self.deadlines[channel]
+
+    @property
+    def in_waiting(self):
+        self.queue_completions()
+        return sum(len(line) + 1 for line in self.replies)
+
     def write(self, data):
+        self.queue_completions()
         if data in (b"0\n", b"P1 0\n", b"P2 0\n"):
             if data == b"0\n":
                 self.deadlines.clear()
@@ -143,10 +157,10 @@ class TimedPWMBoard(Board):
         return len(data)
 
     def read_until(self, size):
-        for channel, deadline in list(self.deadlines.items()):
-            if time.monotonic() >= deadline:
-                self.replies.append(f"{channel} Done".encode())
-                del self.deadlines[channel]
+        if not self.in_waiting and self.deadlines:
+            until_next = max(0, min(self.deadlines.values()) - time.monotonic())
+            time.sleep(min(self.timeout, until_next))
+            self.queue_completions()
         return super().read_until(size)
 
 
@@ -158,7 +172,8 @@ class DryRun(Experiment):
         self.scientist = None
 
     def available(self):
-        return {"simulation_only": False, "live_available": False, "printer_available": True,
+        calibration, _ = calibration_info()
+        return {**calibration, "simulation_only": False, "live_available": False, "printer_available": True,
                 "assistant_engine": None, "scientist_engine": "Dry run", "groq_model": None}
 
     def chat(self, request):
@@ -208,6 +223,9 @@ def main():
     printer.state["toolhead"]["print_time"] = 43
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, {"PRINTER_ALLOW_MOTION":"1", "PUMP_PORT":"simulated"}))
+        if args.slide or args.pair:
+            # Replay captures with the checked-in calibration regardless of the workstation's tooling.
+            stack.enter_context(patch("experiment.dry_run.TOOL_OFFSETS", ROOT / "profiles/tool-offsets.raman-20261205.json"))
         stack.enter_context(patch("experiment.printer_chat.SSHPrinter", return_value=printer))
         stack.enter_context(patch.object(pump, "open_pump", TimedPWMBoard if args.pwm else Board))
         stack.enter_context(patch.object(serve, "apply_exposure", return_value=(True, "Synthetic cameras")))

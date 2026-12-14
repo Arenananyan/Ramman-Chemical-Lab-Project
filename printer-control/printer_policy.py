@@ -197,7 +197,10 @@ def firmware_speed_limits(state):
     """Require verified per-axis firmware caps before using speeds above 20."""
     settings = state.get('motion_limits')
     if settings is None:
-        return 20.0, 20.0
+        limit = min(20., number(state.get('toolhead', {}).get('max_velocity', 20.), 'Firmware maximum velocity'))
+        if limit <= 0:
+            raise SafetyError('Firmware maximum velocity must be positive')
+        return limit, limit
     if not isinstance(settings, dict):
         raise SafetyError('Firmware motion limits are unavailable')
     values = {key: number(settings.get(key), 'Firmware ' + key) for key in
@@ -209,6 +212,8 @@ def firmware_speed_limits(state):
     if not 0 < acceleration <= values['max_accel']:
         raise SafetyError('Current acceleration exceeds verified firmware acceleration limit')
     xy = min(values['max_velocity'], number(dynamic, 'Firmware maximum velocity'))
+    if xy <= 0:
+        raise SafetyError('Firmware maximum velocity must be positive')
     return xy, min(xy, values['max_z_velocity'])
 
 
@@ -224,11 +229,43 @@ def absolute_target(target, limits=None):
     return requested, rounded
 
 
-def plan_absolute(state, target, speed, *, clearance_path=False):
+def absolute_travel_timing(start, end, speed, *, clearance_path=False, z_speed=None):
+    horizontal = math.hypot(end[0] - start[0], end[1] - start[1])
+    vertical = abs(end[2] - start[2])
+    if clearance_path:
+        nominal = horizontal / speed + vertical / (speed if z_speed is None else z_speed)
+        waypoints = int(horizontal > 0) + int(vertical > 0)
+    else:
+        distance = math.hypot(horizontal, vertical)
+        waypoints = int(distance > 0)
+        nominal = distance / speed
+    timeout = 20 + nominal * 2 + 0.1 * waypoints
+    if timeout > 300:
+        raise SafetyError('Movement is too long/slow for the 300-second watchdog deadline')
+    return nominal, timeout
+
+
+def absolute_feed(speed, limit, firmware_limit):
+    speed = number(speed, 'Speed')
+    if not 0 < speed <= limit:
+        raise SafetyError('Absolute speed must be >0 and <=%g mm/s' % limit)
+    feed = float('%.6f' % (speed * 60))
+    if speed <= firmware_limit < feed / 60:
+        # Quantizing the requested firmware ceiling must round toward a permitted feed.
+        feed = math.floor(speed * 60 * 1_000_000) / 1_000_000
+    if feed <= 0 or feed > limit * 60:
+        raise SafetyError('Rounded feed rate is invalid')
+    if feed / 60 > firmware_limit:
+        raise SafetyError('Absolute speed exceeds verified firmware velocity limit %g mm/s' % firmware_limit)
+    return feed
+
+
+def plan_absolute(state, target, speed, *, clearance_path=False, z_speed=None):
     """An absolute target, optionally crossing the bed at the higher endpoint Z."""
     limits = travel_limits(state)
     requested, end = absolute_target(target, limits)
-    speed = number(speed, 'Speed')
+    if z_speed is not None and not clearance_path:
+        raise SafetyError('Separate Z speed requires a clearance path')
     z_offset = fixed_z_offset(state)
     start, _ = check_state(state, stationary=True, required_axes='xyz', z_offset=z_offset)
     # The CLI displays Z to 0.001 mm. A target at that displayed height
@@ -236,21 +273,15 @@ def plan_absolute(state, target, speed, *, clearance_path=False):
     moves_z = end[2] != float('%.3f' % start[2])
     if not moves_z:
         end[2] = start[2]
-    limit = MAX_Z_SPEED if moves_z else MAX_ABSOLUTE_XY_SPEED
-    if not 0 < speed <= limit:
-        raise SafetyError('Absolute speed must be >0 and <=%g mm/s' % limit)
-    feed = float('%.6f' % (speed * 60))
-    if feed <= 0 or feed > limit * 60:
-        raise SafetyError('Rounded feed rate is invalid')
-    speed = feed / 60
     xy_limit, z_limit = firmware_speed_limits(state)
-    supported = z_limit if moves_z else xy_limit
-    if speed > supported:
-        raise SafetyError('Absolute speed exceeds verified firmware velocity limit %g mm/s' % supported)
-    if 'max_velocity' in state['toolhead']:
-        firmware_speed = number(state['toolhead']['max_velocity'], 'Firmware maximum velocity')
-        if firmware_speed <= 0 or speed > firmware_speed:
-            raise SafetyError('Absolute speed exceeds firmware maximum velocity')
+    if z_speed is None and moves_z:
+        feed = absolute_feed(speed, MAX_Z_SPEED, z_limit)
+    else:
+        feed = absolute_feed(speed, MAX_ABSOLUTE_XY_SPEED, xy_limit)
+    z_feed = feed if z_speed is None else absolute_feed(z_speed, MAX_Z_SPEED, z_limit)
+    if clearance_path and moves_z and start[:2] == end[:2]:
+        feed = z_feed
+    speed, z_speed = feed / 60, z_feed / 60
     if mesh_active(state.get('bed_mesh')):
         raise SafetyError('Absolute movement requires an inactive bed mesh; ' + CLEAR_MESH_HINT)
     minimum = xyz(state['toolhead']['axis_minimum'], 'Firmware minimum')
@@ -266,11 +297,10 @@ def plan_absolute(state, target, speed, *, clearance_path=False):
         if not minimum[2] <= emitted_z <= maximum[2] or abs(emitted_z - end[2]) > 1e-6:
             raise SafetyError('Offset-adjusted Z command does not match the validated machine target')
         coordinates += ' Z' + z_word
-    distance = math.sqrt(sum((a - b) ** 2 for a, b in zip(start, end)))
-    targets = [end] if distance else []
-    lines = ['G1 %s F%.6f' % (coordinates, feed)] if distance else []
+    targets = [end] if start != end else []
+    lines = ['G1 %s F%.6f' % (coordinates, feed)] if targets else []
     if clearance_path and moves_z:
-        z_line = 'G1 Z%s F%.6f' % (z_word, feed)
+        z_line = 'G1 Z%s F%.6f' % (z_word, z_feed)
         targets = [end]
         lines = [z_line]
         if start[:2] != end[:2]:
@@ -282,20 +312,18 @@ def plan_absolute(state, target, speed, *, clearance_path=False):
             else:
                 targets.insert(0, [end[0], end[1], start[2]])
                 lines = [xy_line, 'M400', z_line]
-        distance = abs(end[2] - start[2]) + math.hypot(end[0] - start[0], end[1] - start[1])
-    nominal = distance / speed
-    timeout = 20 + nominal * 2 + 0.1 * len(targets)
-    if timeout > 300:
-        raise SafetyError('Movement is too long/slow for the 300-second watchdog deadline')
+    nominal, timeout = absolute_travel_timing(start, end, speed, clearance_path=clearance_path, z_speed=z_speed)
+    step_speeds = [z_speed if previous[2] != target[2] else speed
+                   for previous, target in zip([start] + targets, targets)]
     return {'absolute': True, 'clearance_path': clearance_path, 'target': dict(zip(('x', 'y', 'z'), requested)),
             'leg_scripts': ['G90\n' + line + '\nM400' for line in lines if line.startswith('G1 ')] if clearance_path else [],
             'start': start, 'end': end, 'targets': targets, 'bounds': limits['x'] + limits['y'],
             'z_bounds': limits['z'], 'firmware_limits_mm': limits,
             'z_range': [min(start[2], end[2]), max(start[2], end[2])],
-            'moves_z': moves_z, 'speed_mm_s': speed, 'z_speed_mm_s': speed,
-            'step_speeds_mm_s': [speed] * len(targets), 'nominal_seconds': nominal,
+            'moves_z': moves_z, 'speed_mm_s': speed, 'z_speed_mm_s': z_speed,
+            'step_speeds_mm_s': step_speeds, 'nominal_seconds': nominal,
             'timeout': timeout, 'z_offset_mm': z_offset,
-            'script': '\n'.join(['G90'] + lines + ['M400']) if distance else ''}
+            'script': '\n'.join(['G90'] + lines + ['M400']) if targets else ''}
 
 
 def plan(state, steps, speed, z_speed=DEFAULT_Z_SPEED):

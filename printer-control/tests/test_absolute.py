@@ -112,6 +112,14 @@ class AbsolutePolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(SafetyError, 'outside allowed travel bounds'):
             plan_absolute(state, TARGET, 5)
 
+    def test_firmware_ceiling_rounds_down_at_the_gcode_feed_precision(self):
+        state = mock_state()
+        cap = 10.00000001
+        state['toolhead']['max_velocity'] = cap
+        prepared = plan_absolute(state, TARGET, cap, clearance_path=True, z_speed=5)
+        self.assertEqual(prepared['step_speeds_mm_s'], [5, 10])
+        self.assertIn('F600.000000', prepared['script'])
+
     def test_invalid_speed_and_deadline(self):
         for speed in (True, '5', 0, -1, 30.01, 31, float('nan'), float('inf'), 1e-15):
             with self.subTest(speed=speed), self.assertRaises(SafetyError):
@@ -253,7 +261,7 @@ class AbsoluteWatchdogTests(unittest.TestCase):
         return {'action': 'absolute-move', 'target': TARGET, 'speed_mm_s': 5,
                 'expected_start': [100, 100, 5]}
 
-    def check_clearance_route(self, end, waypoints, moves):
+    def check_clearance_route(self, end, waypoints, moves, *, xy_speed=5, z_speed=None):
         def arrive(state):
             for device, field in (('toolhead', 'position'), ('motion_report', 'live_position'),
                                   ('gcode_move', 'position'), ('gcode_move', 'gcode_position')):
@@ -265,12 +273,13 @@ class AbsoluteWatchdogTests(unittest.TestCase):
                 patch('printer_watchdog.query_objects', return_value={}), patch('printer_watchdog.emergency_stop') as stop:
             lock_path = str(Path(directory) / 'lock')
             transport.request.side_effect = lambda request: handle(request, lock_path=lock_path)
+            settings = {'z_speed_mm_s': z_speed} if z_speed is not None else {}
             plan = transport.request({'action': 'absolute-preview', 'target': dict(zip('xyz', end)),
-                                      'speed_mm_s': 5, 'clearance_path': True})['plan']
+                                      'speed_mm_s': xy_speed, 'clearance_path': True, **settings})['plan']
             self.assertEqual(api.calls, [])
             self.assertEqual(plan['targets'], waypoints)
-            distance = math.hypot(end[0] - 100, end[1] - 100) + abs(end[2] - 5)
-            self.assertAlmostEqual(plan['nominal_seconds'], distance / 5)
+            duration = math.hypot(end[0] - 100, end[1] - 100) / xy_speed + abs(end[2] - 5) / (z_speed or xy_speed)
+            self.assertAlmostEqual(plan['nominal_seconds'], duration)
             expected_script = 'G90\n' + '\nM400\n'.join(moves) + '\nM400' if moves else ''
             self.assertEqual(plan['script'], expected_script)
 
@@ -286,6 +295,20 @@ class AbsoluteWatchdogTests(unittest.TestCase):
                                    ['G1 Z15.000 F300.000000', horizontal])
         self.check_clearance_route([110, 120, 1], [[110, 120, 5], [110, 120, 1]],
                                    [horizontal, 'G1 Z1.000 F300.000000'])
+
+    def test_clearance_can_have_a_frozen_vertical_feed_and_tighter_vertical_watchdog(self):
+        self.check_clearance_route([110, 120, 15], [[100, 100, 15], [110, 120, 15]],
+                                   ['G1 Z15.000 F300.000000', 'G1 X110.000 Y120.000 F900.000000'],
+                                   xy_speed=15, z_speed=5)
+        api = FakeAPI(lambda state: state['motion_report'].update(live_velocity=8))
+        stop = Mock(return_value=True)
+        result = execute(api, {}, dict(self.request(), clearance_path=True, speed_mm_s=15, z_speed_mm_s=5), stop, 0)
+        self.assertFalse(result['ok'])
+        self.assertEqual(len(api.calls), 1)
+        stop.assert_called_once()
+        for fields in ({'z_speed_mm_s': 5}, {'clearance_path': True, 'z_speed_mm_s': None}):
+            with self.subTest(fields=fields), self.assertRaises(SafetyError):
+                validate_request(dict(self.request(), **fields))
 
     def test_second_leg_starts_with_cached_corner_then_missing_or_invalid_z(self):
         for transient_z, success in ((0, True), (201, False)):

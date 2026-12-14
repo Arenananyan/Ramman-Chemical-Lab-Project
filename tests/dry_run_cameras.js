@@ -29,7 +29,7 @@
     document.getElementById("dry-capture-pose").addEventListener("click", () => {
       const input = document.getElementById("chat-input");
       if (document.getElementById("send").disabled || input.value.trim()) return;
-      input.value = "move 100 222.94 200 5";
+      input.value = "move 100 222.94 200";
       document.getElementById("chat-form").requestSubmit();
     });
     const mode = document.getElementById("experiment-mode");

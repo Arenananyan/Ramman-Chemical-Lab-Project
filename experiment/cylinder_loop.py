@@ -68,7 +68,10 @@ def advance_loop(stereo, pump, request, run):
             result, _ = pump.respond(["pump", "pulse", str(PULSE_SECONDS)])
             messages.append(("Pump", result))
             check_pose(run["pose"])
-            next_run, preview = printer_response({**request, "text": "move home"}, None)
+            home_request = {"text": "move home", "thread_id": run["thread_id"]}
+            if "travel_speed_mm_s" in run:
+                home_request["travel_speed_mm_s"] = run["travel_speed_mm_s"]
+            next_run, preview = printer_response(home_request, None)
             if next_run is None:
                 raise ValueError(preview)
             next_run.update(loop_stage="home", capture_id=run["capture_id"], setup_id=run["setup_id"],

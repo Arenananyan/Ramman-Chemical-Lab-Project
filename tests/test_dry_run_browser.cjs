@@ -86,6 +86,8 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
     await page.goto(base);
     await page.waitForFunction(() => !document.querySelector('option[value="printer"]').disabled);
     await page.locator("#experiment-mode").selectOption("printer");
+    const travelSpeed = page.getByLabel("Travel speed (mm/s)", {exact: true});
+    await travelSpeed.fill("18");
     await page.getByRole("button", {name: pump ? "Cylinder run · pump pulse" : "Cylinder dry run · pump off", exact: true}).click();
     const card = page.locator("#position-check");
     const prep = card.getByRole("button", {name: "Move to camera position"});
@@ -133,6 +135,7 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
       }
       await duration.fill("0.5");
     } else assert.equal(await cylinderPump.count(), 0);
+    await travelSpeed.fill("11.5");
     await preview.click();
     const approve = card.getByRole("button", {name: pump ? "Move to target with pump off" : "Run with pump off"});
     assert.ok(await approve.isDisabled());
@@ -141,6 +144,7 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
     assert.deepEqual(await card.locator(".dry-path li").allTextContents(),
       ["Lift to Z 205", "cap", "Z 90", "lift to Z 205", "home."]);
     await card.getByRole("checkbox").check();
+    await travelSpeed.fill("4");
     await approve.click();
     if (pump) {
       if (pump === "return") {
@@ -174,6 +178,8 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
       "finish capture", "detect dry cylinder", "preview dry run", "approve dry run"];
     if (pump) expected.push("cylinder run status", pump === "return" ? "return without pulse" : "approve cylinder pulse");
     assert.deepEqual(calls.map(c => c.text), expected);
+    assert.deepEqual(calls.filter(call => "travel_speed_mm_s" in call).map(call => [call.text, call.travel_speed_mm_s]),
+      [[expected[0], 18], ["preview dry run", 11.5]]);
     const [, prepare, begin, finish, detect, reviewed, approved] = calls;
     assert.equal(prepare.clearance_confirmed, true);
     assert.equal(begin.registration, "replacement-bed");

@@ -4,14 +4,15 @@ import re
 import time
 from uuid import uuid4
 
+from .experimenter import axis_travel_speeds, requested_travel_speed
 from printer_client import PrinterError, SSHPrinter, checked, run_prepared
 from printer_commands import error_info
-from printer_policy import CLEAR_MESH_HINT, REPORT_ROUNDOFF, SafetyError, mesh_active, same_position
+from printer_policy import CLEAR_MESH_HINT, REPORT_ROUNDOFF, SafetyError, mesh_active, plan_absolute, same_position
 
 NUMBER = r"([+-]?(?:[0-9]+(?:\.[0-9]{1,3})?|\.[0-9]{1,3}))"
 MOVE_COMMAND = re.compile(rf"(move|preview) {NUMBER} {NUMBER} {NUMBER}(?: {NUMBER})?")
 DEFAULT_MOVE_SPEED = 5
-HOME_MOVE = "move 100 222 200 30"
+HOME_MOVE = "move 100 222 200"
 STATUS_COMMANDS = {"status", "--status", "position", "վիճակ", "դիրք"}
 MOVE_REVIEW_COMMANDS = {"approve move", "cancel"}
 CLEAR_AND_PREVIEW = "clear mesh and retry preview"
@@ -28,6 +29,17 @@ def is_printer_command(text):
 
 def describe_position(values):
     return ", ".join(f"{axis} {value:.3f}" for axis, value in zip("XYZ", values)) + " mm"
+
+
+def selected_speed_plan(target, selected):
+    state = printer_query({"action": "status"})["state"]
+    xy_speed, z_speed = axis_travel_speeds(state, selected)
+    try:
+        return plan_absolute(state, target, xy_speed, clearance_path=True, z_speed=z_speed)
+    except SafetyError as error:
+        if CLEAR_MESH_HINT in str(error):
+            raise ActiveBedMesh("A bed mesh is active. Start a fresh move preview.") from error
+        raise
 
 
 def printer_response(request, run):
@@ -61,18 +73,28 @@ def printer_response(request, run):
     match = MOVE_COMMAND.fullmatch(HOME_MOVE if command == "move home" else command)
     if not match:
         return own_run, ("Use status, move home, preview X Y Z [SPEED], or move X Y Z [SPEED]. "
-                         "Coordinates are in printer mm. Speed is in mm/s and defaults to 5.")
+                         "Use printer mm for coordinates and mm/s for speed.")
     if run and run["phase"] == "awaiting":
         raise ValueError("Resolve the pending approval before preparing another move.")
     action, x, y, z, speed_text = match.groups()
     target = {"x": float(x), "y": float(y), "z": float(z)}
-    speed = DEFAULT_MOVE_SPEED if speed_text is None else float(speed_text)
-    plan = printer_query({"action": "absolute-preview", "target": target, "speed_mm_s": speed,
-                          "clearance_path": True})["plan"]
+    selected = requested_travel_speed(request) if speed_text is None else None
+    if selected is not None:
+        plan = selected_speed_plan(target, selected)
+    else:
+        default = 30 if command == "move home" else DEFAULT_MOVE_SPEED
+        speed = float(speed_text) if speed_text is not None else default
+        plan = printer_query({"action": "absolute-preview", "target": target, "speed_mm_s": speed,
+                              "clearance_path": True})["plan"]
     if not plan["targets"]:
         return own_run, f"Already at {describe_position(plan['end'])}."
-    positions = " → ".join(describe_position(xyz) for xyz in [plan["start"], *plan["targets"]])
-    path = f"{positions} at {plan['speed_mm_s']:g} mm/s."
+    speeds = plan["step_speeds_mm_s"]
+    if len(set(speeds)) == 1:
+        positions = " → ".join(describe_position(xyz) for xyz in [plan["start"], *plan["targets"]])
+        path = f"{positions} at {speeds[0]:g} mm/s."
+    else:
+        legs = [f"{describe_position(target)} at {speed:g} mm/s" for target, speed in zip(plan["targets"], speeds)]
+        path = " → ".join([describe_position(plan["start"]), *legs]) + "."
     if len(plan["targets"]) == 2:
         start_z, end_z = plan["start"][2], plan["end"][2]
         if end_z > start_z:
@@ -85,6 +107,8 @@ def printer_response(request, run):
         return own_run, f"{path} Start the local server with PRINTER_ALLOW_MOTION=1 to enable approval."
     new_run = {"id": uuid4().hex, "mode": "printer", "phase": "awaiting", "thread_id": request.get("thread_id"),
                "expires": time.monotonic() + 120, "plan": plan, "motion": path}
+    if "travel_speed_mm_s" in request:
+        new_run["travel_speed_mm_s"] = selected if selected is not None else speed
     return new_run, f"{path} Check the entire path at the printer, then enter approve move or cancel."
 
 

@@ -228,7 +228,7 @@ function nextCameraFrame(video) {
   });
 }
 
-async function captureOriginals(afterDraw) {
+async function captureOriginals(afterDraw, checkCapture = () => {}) {
   if (el("capture").disabled) throw new Error("Connect both cameras and wait for live frames before capturing.");
   const setup = cameraSetupId;
   const run = generation;
@@ -237,6 +237,7 @@ async function captureOriginals(afterDraw) {
   buttons();
   try {
     await Promise.all(sides.map(side => nextCameraFrame(videos[side])));
+    checkCapture();
     if (setup !== cameraSetupId) throw new Error("Camera setup changed during capture.");
     // Draw the two unadjusted views in one event-loop turn.
     const frames = sides.map(side => {

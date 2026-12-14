@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "pump-control"))
 import pump
 
 LEASE_SECONDS = 1.5
+PWM_WATCHDOG_SECONDS = 2.0
 
 
 @dataclass
@@ -25,6 +26,8 @@ class TimedRun:
     message: str = ""
     finished: Event = field(default_factory=Event)
     timer: Timer | None = None
+    continuous_token: str | None = None
+    lease_expires: float = 0.0
 
 
 class PumpChat:
@@ -99,7 +102,15 @@ class PumpChat:
             else:
                 self.settle_timed(run, "failed", f"Pump {run.channel} stop confirmed. Arduino did not report Done.")
 
+    def start_continuous(self, channel, power, *, before_pulse):
+        if not callable(before_pulse):
+            raise ValueError("Approve the continuous pump run before starting it.")
+        return self.open_timed(channel, power, PWM_WATCHDOG_SECONDS, before_pulse, continuous=True)
+
     def start_timed(self, channel, power, seconds, *, before_pulse):
+        return self.open_timed(channel, power, seconds, before_pulse, continuous=False)
+
+    def open_timed(self, channel, power, seconds, before_pulse, *, continuous):
         channel, power, duration_ms = pump.pwm_parameters(channel, power, seconds)
         device = os.environ.get("PUMP_PORT")
         if not device:
@@ -109,11 +120,11 @@ class PumpChat:
                 raise ValueError("Stop the current pump run before starting another.")
             try:
                 port = pump.open_pump(device)
-                return self.begin_timed(port, channel, power, duration_ms, before_pulse)
+                return self.begin_timed(port, channel, power, duration_ms, before_pulse, continuous=continuous)
             except (OSError, pump.PumpError) as error:
                 raise ValueError(f"Pump command could not be confirmed. {error}") from error
 
-    def begin_timed(self, port, channel, power, duration_ms, before_pulse):
+    def begin_timed(self, port, channel, power, duration_ms, before_pulse, *, continuous=False):
         """Take ownership of this serial port with the pump lock held."""
         run = TimedRun(channel, power, duration_ms, port)
         try:
@@ -126,24 +137,69 @@ class PumpChat:
             raise
         self.timed = run
         try:
+            if continuous:
+                run.continuous_token = uuid4().hex
+                run.lease_expires = time.monotonic() + LEASE_SECONDS
             pump.start_pwm(port, channel, power, duration_ms)
             direction = "forward" if power > 0 else "reverse"
-            run.message = (f"Arduino accepted pump {channel} {direction} at {abs(power)}% "
-                           f"for {duration_ms / 1000} s.")
-            # The sketch can insert a 250 ms dead time on reversal.
-            run.timer = Timer(duration_ms / 1000 + .25, self.finish_timed, args=(run,))
-            run.timer.daemon = True
-            run.timer.start()
+            run.message = f"Arduino accepted pump {channel} {direction} at {abs(power)}% "
+            if continuous:
+                run.message += "until stopped. Keep this desk connected."
+                delay = run.lease_expires - time.monotonic()
+                if delay <= 0:
+                    raise pump.PumpError("Start acknowledgement exceeded the browser lease.")
+                self.schedule_continuous_expiry(run, delay)
+            else:
+                run.message += f"for {duration_ms / 1000} s."
+                # The sketch can insert a 250 ms dead time on reversal.
+                run.timer = Timer(duration_ms / 1000 + .25, self.finish_timed, args=(run,))
+                run.timer.daemon = True
+                run.timer.start()
         except (OSError, pump.PumpError, RuntimeError) as error:
-            try:
-                pump.stop_channel(port, channel)
-            except (OSError, pump.PumpError) as stop_error:
-                message = f"Pump {channel} stop unconfirmed. Use All pumps off. {stop_error}"
-                self.settle_timed(run, "failed", message, stop_unknown=True)
-                raise ValueError(message) from error
-            self.settle_timed(run, "failed", f"Pump {channel} start unconfirmed. Stop confirmed.")
+            self.fail_and_stop(run, f"Start unconfirmed. {error}")
             raise ValueError(run.message) from error
         return run
+
+    def fail_and_stop(self, run, reason):
+        try:
+            pump.stop_channel(run.port, run.channel)
+        except (OSError, pump.PumpError) as error:
+            message = f"Pump {run.channel} stop unconfirmed. Use All pumps off. {reason} {error}"
+            self.settle_timed(run, "failed", message, stop_unknown=True)
+        else:
+            self.settle_timed(run, "failed", f"Pump {run.channel} stop confirmed. {reason}")
+
+    def schedule_continuous_expiry(self, run, delay):
+        run.timer = Timer(delay, self.expire_continuous, args=(run,))
+        run.timer.daemon = True
+        run.timer.start()
+
+    def expire_continuous(self, run):
+        with self.lock:
+            if self.timed is not run or run.finished.is_set():
+                return
+            remaining = run.lease_expires - time.monotonic()
+            if remaining > 0:
+                self.schedule_continuous_expiry(run, remaining)
+            else:
+                self.fail_and_stop(run, "Browser keepalive expired.")
+
+    def renew_continuous(self, run):
+        # Measure the deadline from before each serial write. A delayed or failed
+        # acknowledgement must never extend the previous board timer by itself.
+        now = time.monotonic()
+        if now >= run.lease_expires:
+            self.fail_and_stop(run, "Browser keepalive expired.")
+            return False
+        try:
+            pump.start_pwm(run.port, run.channel, run.power, run.duration_ms, renew=True)
+            run.lease_expires = now + LEASE_SECONDS
+            if time.monotonic() >= run.lease_expires:
+                raise pump.PumpError("Renewal acknowledgement exceeded the browser lease.")
+        except (OSError, pump.PumpError) as error:
+            self.fail_and_stop(run, f"Renewal unconfirmed. {error}")
+            return False
+        return True
 
     def stop_timed(self, device, channel):
         run = self.timed
@@ -156,14 +212,15 @@ class PumpChat:
                 else:
                     pump.stop_channel(port, channel)
         except (OSError, pump.PumpError) as error:
-            if selected:
+            if selected or run.continuous_token:
                 self.settle_timed(run, "failed", f"Stop unconfirmed. Use All pumps off. {error}", stop_unknown=True)
             raise
         if selected:
-            message = f"Arduino confirmed stop for {'all pumps' if channel is None else f'pump {channel}'}. Pump {run.channel} timed run stopped."
+            kind = "continuous" if run.continuous_token else "timed"
+            message = f"Arduino confirmed stop for {'all pumps' if channel is None else f'pump {channel}'}. Pump {run.channel} {kind} run stopped."
             self.settle_timed(run, "cancelled", message)
             return message, None
-        return f"Arduino confirmed pump {channel} stopped. Pump {run.channel} timed run continues.", None
+        return f"Arduino confirmed pump {channel} stopped. Pump {run.channel} remains selected.", None
 
     def respond(self, words, *, before_pulse=None):
         device = os.environ.get("PUMP_PORT")
@@ -260,7 +317,11 @@ class PumpChat:
             try:
                 if getattr(self.port, "pump_protocol", None) == pump.PWM_FIRMWARE:
                     pump.channel_firmware(self.port, channel)
-                    raise pump.PumpError("Use a timed run with power and duration on this PWM sketch.")
+                    raise pump.PumpError(
+                        f"Preview a run until off with pump {channel} run SIGNED_PERCENT, "
+                        f"or preview a timed run with pump {channel} run SIGNED_PERCENT SECONDS. "
+                        f"Review the preview, then submit approve pump {channel} run in the same chat."
+                    )
                 if channel == 1:
                     pump.stop(self.port)
                 pump.start_manual(self.port, channel)
@@ -295,6 +356,11 @@ class PumpChat:
 
     def keepalive(self, token):
         with self.lock:
+            if self.timed is not None:
+                run = self.timed
+                if not run.continuous_token or run.continuous_token != token or run.finished.is_set():
+                    return False
+                return self.renew_continuous(run)
             if self.port is None or token != self.token:
                 return False
             if time.monotonic() < self.expires:

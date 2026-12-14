@@ -4,6 +4,83 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 
+test("command suggestions follow the mode and insert editable drafts by keyboard and mouse", async () => {
+  const browser = await chromium.launch({executablePath: process.env.LAB_CHROMIUM});
+  try {
+    const page = await browser.newPage();
+    const submitted = [];
+    await page.route("**/experiment/**", route => {
+      if (route.request().method() === "GET") return route.fulfill({json: {
+        printer_available: true, pump_configured: true, live_available: true
+      }});
+      submitted.push(route.request().postDataJSON().text);
+      return route.fulfill({json: {phase: "idle", messages: []}});
+    });
+    await page.goto(process.env.LAB_TEST_URL || "http://localhost:8769");
+    const input = page.locator("#chat-input");
+    const toggle = page.locator("#command-suggestions summary");
+    await toggle.focus();
+    await toggle.press("Enter");
+    const first = page.locator("#demo-suggestions button").first();
+    await toggle.press("Tab");
+    assert.ok(await first.evaluate(button => button === document.activeElement));
+    await first.press("Enter");
+    assert.equal(await input.inputValue(), "start demo");
+    assert.ok(await input.evaluate(field => field === document.activeElement));
+
+    await page.locator("#experiment-mode").selectOption("printer");
+    await toggle.click();
+    assert.ok(await first.isHidden());
+    const pump = page.locator("#pump-suggestions").getByText("pump 1 run 30", {exact: true});
+    await pump.click();
+    assert.equal(await input.inputValue(), "pump 1 run 30");
+    assert.ok(await pump.isHidden());
+    assert.deepEqual(submitted, []);
+    await input.fill("pump status");
+    await input.press("Enter");
+    await page.waitForFunction(() => !document.querySelector("#send").disabled);
+    assert.deepEqual(submitted, ["pump status"]);
+  } finally { await browser.close(); }
+});
+
+test("simulation and live demos share the travel speed setting across reloads", async () => {
+  const browser = await chromium.launch({executablePath: process.env.LAB_CHROMIUM});
+  try {
+    const page = await browser.newPage();
+    await page.addInitScript(() => localStorage.setItem("ramman.captureSpeedMmS", "19"));
+    let simulationOnly = false;
+    await page.route("**/experiment/**", route => {
+      if (route.request().method() === "GET") return route.fulfill({json: {
+        simulation_only: simulationOnly, live_available: !simulationOnly, printer_available: !simulationOnly
+      }});
+      return route.fulfill({json: {phase: "idle", messages: []}});
+    });
+    const speed = page.getByLabel("Travel speed (mm/s)", {exact: true});
+    await page.goto(process.env.LAB_TEST_URL || "http://localhost:8769");
+    await speed.waitFor();
+    assert.equal(await speed.inputValue(), "19");
+    await speed.fill("21.5");
+    await page.locator("#experiment-mode").selectOption("live");
+    assert.equal(await speed.inputValue(), "21.5");
+    // Supply replay frames without requiring access to a camera.
+    await page.evaluate(() => { demoFrames = async () => ["left-test-frame", "right-test-frame"]; });
+    await page.locator("#live-confirmed").check();
+    const demo = () => page.waitForResponse(response => response.url().endsWith("/experiment/chat"));
+    const [live] = await Promise.all([demo(), page.locator("#start-live").click()]);
+    const liveRequest = live.request().postDataJSON();
+    assert.deepEqual([liveRequest.mode, liveRequest.travel_speed_mm_s, liveRequest.verified_setup], ["live", 21.5, true]);
+    await page.locator("#experiment-mode").selectOption("simulation");
+    simulationOnly = true;
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById("mode-setting").hidden);
+    assert.equal(await speed.inputValue(), "21.5");
+    await page.locator("#chat-input").fill("start experiment");
+    const [sim] = await Promise.all([demo(), page.locator("#send").click()]);
+    const simulated = sim.request().postDataJSON();
+    assert.deepEqual([simulated.mode, simulated.travel_speed_mm_s], ["simulation", 21.5]);
+  } finally { await browser.close(); }
+});
+
 test("mesh clearance resumes the originating preview and requires a separate move approval", async () => {
   const browser = await chromium.launch();
   try {
@@ -32,14 +109,18 @@ test("mesh clearance resumes the originating preview and requires a separate mov
     };
     const clear = page.getByRole("button", {name: "Clear mesh and retry preview", exact: true});
     const approve = page.getByRole("button", {name: "Approve move", exact: true});
+    await page.getByLabel("Travel speed (mm/s)").fill("15");
     await send("move home");
     await clear.waitFor();
     await page.reload();
     await clear.waitFor();
     assert.equal(await approve.count(), 0);
+    await page.getByLabel("Travel speed (mm/s)").fill("9");
     await clear.click();
     await approve.waitFor();
     assert.equal(await clear.count(), 0);
+    assert.equal(calls[0].travel_speed_mm_s, 15);
+    assert.equal(calls[1].travel_speed_mm_s, undefined);
     assert.equal(calls[1].run_id, "mesh-1");
     assert.equal(calls[1].thread_id, calls[0].thread_id);
     await page.getByRole("button", {name: "Cancel", exact: true}).click();
@@ -186,6 +267,7 @@ test("cylinder loop binds each approval to its stage, chat and measured capture"
     assert.equal(calls.length, 0);
     await page.locator("#new-chat").click();
     const loopLabel = "Original-bed cylinder loop · Pump 1";
+    await page.getByLabel("Travel speed (mm/s)").fill("13.25");
     await page.getByRole("button", {name: loopLabel}).click();
     const card = page.locator("#position-check");
     await card.getByRole("button", {name: "Clear mesh and retry preview"}).click();
@@ -215,6 +297,8 @@ test("cylinder loop binds each approval to its stage, chat and measured capture"
       ["approve move","approach",true,undefined],
       ["approve loop pulse","pulse",undefined,true], ["approve move","home",undefined,undefined]
     ]);
+    assert.deepEqual(calls.filter(call => "travel_speed_mm_s" in call).map(call => [call.text, call.travel_speed_mm_s]),
+      [["run cylinder loop", 13.25]]);
     assert.ok(calls.every(c => c.capture_id === "measured-pair" && c.setup_id && c.thread_id === calls[0].thread_id));
     await page.getByRole("button", {name:"Preview approach to cylinder"}).click();
     await card.getByText("Review approach to cylinder").waitFor();

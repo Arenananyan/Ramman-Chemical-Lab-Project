@@ -48,8 +48,8 @@ class CylinderPulseWebTests(TestCase):
     def send(self, command, **fields):
         return self.app.chat({"mode": "printer", "text": command, **self.keys, **fields})
 
-    def detected(self, command="start cylinder pump run"):
-        prep = self.send(command)
+    def detected(self, command="start cylinder pump run", **settings):
+        prep = self.send(command, **settings)
         self.assertEqual(prep["dry_stage"], "prepare")
         self.assertEqual(self.printer.submitted_scripts, [])
         capture = self.send("approve dry preparation", run_id=prep["run_id"], clearance_confirmed=True)
@@ -263,7 +263,7 @@ class CylinderPulseWebTests(TestCase):
     def test_calibrated_pump_four_pulses_only_at_corrected_target(self):
         self.board.version = "PUMP V4"
         self.offsets.write_text(json.dumps({"pump_4": {"tip_from_nozzle_mm": [12, 4, -7]}}))
-        run_id = self.detected()
+        run_id = self.detected(travel_speed_mm_s=9.25)
         parameters = {"cylinder_pump_channel": 4, "target_z": 95, "pulse_seconds": 0.5}
         before = list(self.printer.submitted_scripts)
         for power in (40, -100):
@@ -279,8 +279,10 @@ class CylinderPulseWebTests(TestCase):
         self.assertEqual(parked["dry_stage"], "at_target")
         pos = self.position()
         self.assertEqual(pos, list(preview["printer_target"]))
-        result = self.send("approve cylinder pulse", run_id=parked["run_id"], receiver_confirmed=True, **parameters)
+        result = self.send("approve cylinder pulse", run_id=parked["run_id"], receiver_confirmed=True,
+                           travel_speed_mm_s=42, **parameters)
         self.assertEqual(result["phase"], "completed")
+        self.assertIn(" F555.000000", self.printer.submitted_scripts[-2])
         self.assertEqual([(data, position) for data, position in self.serial if data[:1] in (b"P", b"p", b"Q", b"q")],
                          [(b"q0500\n", pos)])
 
@@ -288,7 +290,7 @@ class CylinderPulseWebTests(TestCase):
         self.offsets.write_text(json.dumps({"raman_probe": {
             "tip_from_nozzle_mm": [12, 4, 3], "working_distance_mm": 15
         }}))
-        run_id = self.detected("start raman positioning")
+        run_id = self.detected("start raman positioning", travel_speed_mm_s=8.75)
         preview = self.send("preview dry run", run_id=run_id, target_z=82)
         self.assertTrue(preview["raman_positioning"])
         self.assertEqual(preview["printer_target"][2], 94)
@@ -297,6 +299,7 @@ class CylinderPulseWebTests(TestCase):
         self.assertEqual(self.position(), list(preview["printer_target"]))
         status = self.send("cylinder run status")
         self.assertTrue(status["raman_positioning"])
-        result = self.send("return without pulse", run_id=status["run_id"])
+        result = self.send("return without pulse", run_id=status["run_id"], travel_speed_mm_s=44)
         self.assertEqual(result["phase"], "completed")
+        self.assertIn(" F525.000000", self.printer.submitted_scripts[-2])
         self.assertTrue(all(data == b"S" for data, _ in self.serial))

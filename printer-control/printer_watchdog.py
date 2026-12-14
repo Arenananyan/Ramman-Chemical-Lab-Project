@@ -191,7 +191,8 @@ def execute(api, objects, request, stop, poll_interval=POLL_INTERVAL):
     state, stamp = snapshot(api, objects)
     if 'expected_limits_mm' in request and request['expected_limits_mm'] != travel_limits(state):
         raise SafetyError('Firmware travel limits changed since preview; preview again')
-    prepared = (plan_absolute(state, request['target'], request['speed_mm_s'], clearance_path=request.get('clearance_path', False))
+    prepared = (plan_absolute(state, request['target'], request['speed_mm_s'], clearance_path=request.get('clearance_path', False),
+                              z_speed=request.get('z_speed_mm_s'))
                 if request.get('action') == 'absolute-move' else
                 plan_xy_start(state) if request.get('action') == 'xy-start' else
                 plan(state, request['steps'], request['speed_mm_s'], request.get('z_speed_mm_s', DEFAULT_Z_SPEED)))
@@ -208,6 +209,7 @@ def execute(api, objects, request, stop, poll_interval=POLL_INTERVAL):
         saw_zero = False
         for i, (end, script) in enumerate(zip(prepared['targets'], prepared['leg_scripts'])):
             leg = dict(prepared, start=start, end=end, targets=[end], script=script,
+                       step_speeds_mm_s=[prepared['step_speeds_mm_s'][i]],
                        moves_z=start[2] != end[2], z_range=sorted((start[2], end[2])))
             result = monitor_script(api, objects, leg, state, stamp, stop, poll_interval, deadline, waypoint=True)
             if not result['ok']:
@@ -432,6 +434,9 @@ def validate_request(request):
     optional = {'z_speed_mm_s'} if action in ('preview', 'run') else set()
     if action in ('absolute-preview', 'absolute-move'):
         optional |= {'clearance_path'}
+        if request.get('clearance_path') is True and 'z_speed_mm_s' in request:
+            number(request['z_speed_mm_s'], 'Z speed')
+            optional.add('z_speed_mm_s')
         if not isinstance(request.get('clearance_path', False), bool):
             raise SafetyError('clearance_path must be a boolean')
     if action in ('run', 'absolute-move', 'xy-start'):
@@ -478,7 +483,8 @@ def handle(request, path=SOCKET_PATH, lock_path=LOCK_PATH):
             return {'ok': True, 'plan': plan_xy_start(state), 'simulated': False}
         if action == 'absolute-preview':
             return {'ok': True, 'plan': plan_absolute(state, request['target'], request['speed_mm_s'],
-                                                      clearance_path=request.get('clearance_path', False)),
+                                                      clearance_path=request.get('clearance_path', False),
+                                                      z_speed=request.get('z_speed_mm_s')),
                     'simulated': False}
         if action == 'preview':
             return {'ok': True, 'plan': plan(state, request['steps'], request['speed_mm_s'],

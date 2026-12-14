@@ -210,7 +210,27 @@ function glassResultText(meta) {
 }
 
 const analysisInFlight = new Map();
-async function analyzeGlass(meta, {drops = false, onChange = () => {}} = {}) {
+async function loadPumpReachMap(meta, originals = null) {
+  try {
+    if (!originals) {
+      const record = await stereoRecord(meta.id);
+      if (record?.threadId !== meta.threadId) throw new Error(stereoText("Original frames unavailable.", "Բնօրինակ պատկերները հասանելի չեն։"));
+      originals = record.originals;
+    }
+    const frames = await Promise.all(originals.slice(0, 2).map(frameBase64));
+    const result = await stereoPost("map pump reach", {...stereoKeys(meta), frames});
+    if (result.capture_id !== meta.id) throw new Error(stereoText("The capture changed.", "Նկարը փոխվել է։"));
+    meta.pumpReachMap = result.pump_reach_map || null;
+    meta.pumpReachError = result.pump_reach_error || "";
+  } catch (error) {
+    meta.pumpReachMap = null;
+    meta.pumpReachError = error.message;
+  }
+  return meta.pumpReachMap;
+}
+
+async function analyzeGlass(meta, {drops = false, onChange = () => {}, checkCurrent = () => {}} = {}) {
+  checkCurrent();
   if (analysisInFlight.has(meta.id)) throw new Error(stereoText("This capture is already being analyzed.", "Այս նկարն արդեն վերլուծվում է։"));
   analysisInFlight.set(meta.id, drops ? "drops" : "glass");
   // A fresh analysis invalidates any selection and the old motion preview.
@@ -218,6 +238,10 @@ async function analyzeGlass(meta, {drops = false, onChange = () => {}} = {}) {
   meta.detectionRevision = null;
   meta.drops = null;
   meta.glassTargetAvailable = false;
+  meta.pumpGlassTargetAvailable = false;
+  meta.pumpCalibrationError = "";
+  meta.pumpChannelCalibrationErrors = {};
+  meta.pumpCapturePoseError = "";
   meta.previewExpiresAt = null;
   meta.glassOutlines = null;
   meta.glassBedXY = null;
@@ -231,15 +255,25 @@ async function analyzeGlass(meta, {drops = false, onChange = () => {}} = {}) {
       throw new Error(stereoText("The original frames are unavailable. Capture a fresh pair.", "Բնօրինակները հասանելի չեն։ Նկարեք նոր զույգ։"));
     }
     const frames = await Promise.all(record.originals.slice(0, 2).map(frameBase64));
+    checkCurrent();
     const result = await stereoPost(drops ? "analyze drops frames" : "analyze glass frames", {...stereoKeys(meta), frames});
+    checkCurrent(result);
+    meta.pumpReachMap = result.pump_reach_map || null;
+    meta.pumpReachError = result.pump_reach_error || "";
     meta.glassTargetAvailable = result.glass_target_available === true;
-    if (meta.glassTargetAvailable && Number.isFinite(result.preview_remaining_seconds)) {
+    meta.pumpGlassTargetAvailable = result.pump_glass_target_available === true;
+    meta.pumpCalibrationError = result.pump_calibration_error || "";
+    meta.pumpChannelCalibrationErrors = result.pump_channel_calibration_errors || {};
+    meta.pumpCapturePoseError = result.pump_capture_pose_error || "";
+    meta.pumpHeadOffsetsXY = result.pump_head_offsets_xy_mm || {};
+    if ((meta.glassTargetAvailable || meta.pumpGlassTargetAvailable) && Number.isFinite(result.preview_remaining_seconds)) {
       const remaining = Math.max(0, result.preview_remaining_seconds * 1000);
       const expiry = Date.now() + remaining;
       meta.previewExpiresAt = expiry;
       setTimeout(() => {
         if (meta.previewExpiresAt !== expiry) return;
         meta.glassTargetAvailable = false;
+        meta.pumpGlassTargetAvailable = false;
         onChange();
       }, remaining);
     }
@@ -261,7 +295,7 @@ async function analyzeGlass(meta, {drops = false, onChange = () => {}} = {}) {
   }
 }
 
-async function runStereoAction(action, {threadId, attach, onChange, dryRunId, slideMode = false, capture = null}) {
+async function runStereoAction(action, {threadId, attach, onChange, dryRunId, slideMode = false, capture = null, approvedPair = null}) {
   if (action === "camera") return stereoText("Camera setup opened.", "Տեսախցիկների կարգավորումները բաց են։");
   if (action === "connect cameras") { await connect(); return el("status").textContent; }
   let meta = currentStereo(threadId);
@@ -274,11 +308,14 @@ async function runStereoAction(action, {threadId, attach, onChange, dryRunId, sl
   }
   if (action === "capture pair" || action === "detect object") {
     const slidePair = slideMode && action === "capture pair" && !dryRunId;
-    if ((dryRunId || slidePair) && resolution.value !== "preview") {
+    if (approvedPair) {
+      await connectApprovedPair(approvedPair);
+    } else if ((dryRunId || slidePair) && resolution.value !== "preview") {
       resolution.value = "preview";
       if (sides.some(live)) await connect();
     }
-    if (!sides.every(live)) await connect();
+    if (!approvedPair && !sides.every(live)) await connect();
+    if (approvedPair) checkCapturePlan(approvedPair);
     if (el("capture").disabled) throw new Error(el("status").textContent);
     const streamIds = sides.map(side => streams[side].getVideoTracks()[0].getSettings().deviceId || selects[side].value);
     meta = {id: crypto.randomUUID(), threadId, setupId: cameraSetupId, when: Date.now(),
@@ -290,24 +327,55 @@ async function runStereoAction(action, {threadId, attach, onChange, dryRunId, sl
       meta.glassCapture = true;
     }
     if (dryRunId) meta.registration = "replacement-bed";
-    stereoCurrent = null;
-    // Save photos even when the printer or the pose check is unavailable.
-    let beginError = "";
-    try {
-      await stereoPost("begin capture", {...stereoKeys(meta), ...dryContext, image_size: meta.imageSize,
-        camera_ids: streamIds, camera_order_verified: meta.order});
-    } catch (error) { beginError = error.message; }
-    const {pose, originals} = await captureOriginals(async () => {
-      if (beginError) return {pose_error: beginError};
-      try { return await stereoPost("finish capture", {...stereoKeys(meta), ...dryContext}); }
-      catch (error) { return {pose_error: error.message}; }
-    });
+    const context = {...stereoKeys(meta), ...dryContext};
+    const settings = {image_size: meta.imageSize, camera_ids: streamIds, camera_order_verified: meta.order};
+    let result;
+    if (approvedPair) {
+      Object.assign(context, {capture_pair_run: true, run_id: approvedPair.runId});
+      const begin = await stereoPost("begin capture", {...context, ...settings});
+      checkCapturePlan(approvedPair);
+      if (begin.run_id !== context.run_id || begin.capture_id !== meta.id || begin.phase !== "capturing")
+        throw new Error("The printer did not confirm this capture. Request a new pair.");
+      result = await captureOriginals(async () => {
+        checkCapturePlan(approvedPair);
+        return stereoPost("finish capture", context);
+      }, () => checkCapturePlan(approvedPair));
+      checkCapturePlan(approvedPair);
+      const finish = result.pose;
+      if (finish.run_id !== context.run_id || finish.capture_id !== meta.id || finish.phase !== "completed" || finish.pose_error ||
+          !Array.isArray(finish.capture_pose) || finish.capture_pose.length !== 3 || !finish.capture_pose.every(Number.isFinite))
+        throw new Error(finish.pose_error || "The printer could not verify the pose for this pair.");
+    } else {
+      stereoCurrent = null;
+      // Camera-only and diagnostic workflows can also keep photos without a verified pose.
+      let beginError = "";
+      try { await stereoPost("begin capture", {...context, ...settings}); }
+      catch (error) { beginError = error.message; }
+      result = await captureOriginals(async () => {
+        if (beginError) return {pose_error: beginError};
+        try { return await stereoPost("finish capture", context); }
+        catch (error) { return {pose_error: error.message}; }
+      });
+    }
+    const {pose, originals} = result;
     if (meta.setupId !== cameraSetupId) throw new Error("Camera setup changed. Capture a new pair.");
     meta.poseError = pose.pose_error;
     meta.pose = pose.capture_pose;
     meta.verified = Boolean(pose.framing_verified);
     meta.expectedReferences = pose.reference_projections;
+    if (approvedPair && meta.imageSize[0] === 1920) {
+      await loadPumpReachMap(meta, originals);
+      checkCapturePlan(approvedPair);
+    }
     const persisted = await stereoStore({id: meta.id, threadId, originals});
+    if (approvedPair) {
+      try { checkCapturePlan(approvedPair); }
+      catch (error) {
+        volatilePairs.delete(meta.id);
+        if (persisted) (await stereoDatabase()).transaction("pairs", "readwrite").objectStore("pairs").delete(meta.id);
+        throw error;
+      }
+    }
     if (!persisted) meta.storageWarning = stereoText("Browser storage is full or unavailable. Download the originals before reloading.",
       "Պահոցը հասանելի չէ։ Մինչ էջը թարմացնելը ներբեռնեք բնօրինակները։");
     stereoCurrent = meta;

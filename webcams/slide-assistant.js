@@ -88,20 +88,25 @@ function renderSlideTools(thread) {
   const meta = slideCapture(thread);
   const selected = meta?.drops?.find(d => d.id === meta.selectedDropId);
   const printer = thread.mode === "printer";
-  el("slide-actions").hidden = !printer;
+  el("composer-actions").hidden = false;
+  el("travel-speed-setting").hidden = printer && !serviceConfig?.printer_available;
+  travelSpeedField.disabled = Boolean(activeCapturePlan || thread.capturePairPreview);
   root.classList.toggle("inspecting-slide", printer);
   const suggested = !meta ? "capture pair" : !Array.isArray(meta.drops) ? "detect drops"
     : selected?.status === "matched" && meta.glassTargetAvailable ? "preview approach"
     : !meta.drops.length || !meta.glassTargetAvailable ? "capture pair" : null;
-  for (const btn of el("slide-actions").querySelectorAll("button")) {
+  for (const btn of el("composer-actions").querySelectorAll("[data-slide-command]")) {
     btn.classList.toggle("next-action", btn.dataset.slideCommand === suggested);
     const needsTarget = ["preview approach", "show raman coordinates"].includes(btn.dataset.slideCommand);
-    btn.hidden = needsTarget && !selected;
+    btn.hidden = !printer || (needsTarget && !selected);
     btn.disabled = isSending(thread) || (isAwaiting() && btn.dataset.slideCommand !== "show raman coordinates")
       || (btn.dataset.slideCommand === "preview approach" && (selected?.status !== "matched" || !selected?.raman_xy_mm
         || !meta.glassTargetAvailable || meta.id !== currentStereo(thread.id)?.id));
   }
-  renderSlideWorkspace(el("slide-workspace"), thread, {pending:isAwaiting(), select:id => {
+  el("slide-workspace").hidden = !printer;
+  renderGlassPumpForm(thread, meta);
+  const reach = renderPumpReachControls(thread, meta);
+  renderSlideWorkspace(el("slide-inspection-results"), thread, {pending:isAwaiting(), reach, select:id => {
     if (isSending(thread) || isAwaiting() || !meta?.drops?.some(d => d.id === id)) return;
     if (activeDropChoice(thread,meta)) { sendExperiment("choose drop " + id, "#" + id); return; }
     meta.selectedDropId = id;

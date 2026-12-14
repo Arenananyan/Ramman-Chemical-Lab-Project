@@ -94,6 +94,9 @@ async function performDryTurn(command, thread, turn, evidence) {
   }
   if (command !== "capture dry cylinder") {
     const fields = {...evidence};
+    if (["start cylinder dry run", "start cylinder pump run", "start raman positioning", "preview dry run"].includes(command)) {
+      fields.travel_speed_mm_s = requestedTravelSpeed();
+    }
     if (command === "preview dry run" || command === "approve dry run") {
       const capture = currentStereo(thread.id);
       if (!capture || thread.dry?.captureId !== capture.id || capture.registration !== "replacement-bed") {

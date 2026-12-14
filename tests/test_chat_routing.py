@@ -68,6 +68,16 @@ class ConversationRoutingTest(unittest.TestCase):
                 pump.assert_not_called()
         self.assertFalse(self.printer.submitted_scripts)
 
+    def test_pump_placement_request_points_to_its_own_shift_controls(self):
+        with patch.object(self.app.assistant, "decide", side_effect=AssertionError("unexpected model call")), \
+                patch.object(self.app.pump, "respond") as pump:
+            result = self.chat("Please move pump 2 over the glass")
+        self.assertIn("select pump 2", result["messages"][0]["text"])
+        self.assertIn("Preview pump approach", result["messages"][0]["text"])
+        self.assertIsNone(result["run_id"])
+        self.assertFalse(self.printer.submitted_scripts)
+        pump.assert_not_called()
+
     def test_model_actions_are_read_only_and_pump_start_remains_explicit(self):
         with patch.object(self.app.pump, "respond") as pump:
             self.assertIn("Open Pump controls", self.chat("Can you turn on the pump?")["messages"][0]["text"])
@@ -151,6 +161,53 @@ class ConversationRoutingTest(unittest.TestCase):
                 self.chat(text, run_id=token)
         self.assertEqual(self.chat("approve move", run_id=preview["run_id"])["phase"], "completed")
         self.assertEqual(len(self.printer.submitted_scripts), 1)
+
+    @patch.dict("os.environ", {"RAMAN_AUTO_CLEAR_MESH": "1"})
+    def test_automatic_mesh_clear_retries_preview_and_waits_for_move_approval(self):
+        self.printer.state["bed_mesh"]["profile_name"] = "default"
+        with patch.object(self.printer, "request", wraps=self.printer.request) as requests:
+            preview = self.chat("move home")
+        actions = [call.args[0]["action"] for call in requests.call_args_list]
+        self.assertEqual(actions, ["absolute-preview", "mesh-clear", "absolute-preview"])
+        self.assertEqual(self.printer.state["bed_mesh"]["profile_name"], "")
+        self.assertNotIn("mesh_clear_required", preview)
+        self.assertEqual(preview["phase"], "awaiting")
+        self.assertEqual(self.app.run["plan"]["targets"], [[100, 100, 200], [100, 222, 200]])
+        self.assertEqual(self.printer.submitted_scripts, [])
+        approved = self.chat("approve move", run_id=preview["run_id"])
+        self.assertEqual(approved["phase"], "completed")
+        self.assertEqual(len(self.printer.submitted_scripts), 1)
+
+    @patch.dict("os.environ", {"RAMAN_AUTO_CLEAR_MESH": "1"})
+    def test_automatic_mesh_clear_stops_if_fresh_preview_finds_another_active_mesh(self):
+        self.printer.state["bed_mesh"]["profile_name"] = "default"
+        printer_request = self.printer.request
+
+        def reload_after_clear(request):
+            reply = printer_request(request)
+            if request["action"] == "mesh-clear":
+                self.printer.state["bed_mesh"]["profile_name"] = "reloaded"
+            return reply
+
+        with patch.object(self.printer, "request", side_effect=reload_after_clear) as requests:
+            result = self.chat("move home")
+        self.assertEqual([call.args[0]["action"] for call in requests.call_args_list],
+                         ["absolute-preview", "mesh-clear", "absolute-preview"])
+        self.assertEqual(result["phase"], "failed")
+        self.assertNotIn("mesh_clear_required", result)
+        with self.assertRaises(ValueError):
+            self.chat("approve move", run_id=result["run_id"])
+        self.assertEqual(self.printer.submitted_scripts, [])
+
+    @patch.dict("os.environ", {"RAMAN_AUTO_CLEAR_MESH": "1", "PRINTER_ALLOW_MOTION": "0"})
+    def test_automatic_mesh_clear_requires_printer_control(self):
+        self.printer.state["bed_mesh"]["profile_name"] = "default"
+        with patch.object(self.printer, "request", wraps=self.printer.request) as requests:
+            with self.assertRaisesRegex(ValueError, "printer control"):
+                self.chat("move home")
+        self.assertEqual([call.args[0]["action"] for call in requests.call_args_list], ["absolute-preview"])
+        self.assertEqual(self.printer.state["bed_mesh"]["profile_name"], "default")
+        self.assertEqual(self.printer.submitted_scripts, [])
 
     def test_mesh_prompt_cancel_expiry_failure_and_read_only_preview(self):
         self.printer.state["bed_mesh"]["profile_name"] = "default"

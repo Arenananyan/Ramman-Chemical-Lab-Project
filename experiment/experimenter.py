@@ -12,12 +12,26 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "printer-control"))
 from printer_client import MockPrinter, PrinterError, SSHPrinter, checked, run_prepared
-from printer_policy import same_position
+from printer_policy import MAX_ABSOLUTE_XY_SPEED, MAX_SPEED, MAX_Z_SPEED, firmware_speed_limits, same_position
 
 PROFILE = ROOT / "profiles/experiment.local.json"
 CALIBRATION = ROOT / "vision/raman-a4tech-20261124.json"
 PULSE_SECONDS = 0.5
 TIP_GAP_MM = 10.0
+
+
+def requested_travel_speed(request, default=None):
+    if "travel_speed_mm_s" not in request:
+        return default
+    speed = request["travel_speed_mm_s"]
+    if type(speed) not in (int, float) or not 0.1 <= speed <= MAX_ABSOLUTE_XY_SPEED:
+        raise ValueError(f"Travel speed must be a number from 0.1 to {MAX_ABSOLUTE_XY_SPEED:g} mm/s.")
+    return speed
+
+
+def axis_travel_speeds(state, requested, *, xy_cap=MAX_ABSOLUTE_XY_SPEED):
+    xy_limit, z_limit = firmware_speed_limits(state)
+    return min(requested, xy_cap, xy_limit), min(requested, MAX_Z_SPEED, z_limit)
 
 
 def vector(values, count):
@@ -82,17 +96,22 @@ def locate(frames, profile, folder):
     return [x, y, height], target
 
 
-def position(printer):
+def stationary_state(printer):
     state = checked(printer, {"action": "status"})["state"]
     if (state["webhooks"]["state"] != "ready" or set(state["toolhead"]["homed_axes"]) != set("xyz")
             or state["print_stats"]["state"] not in {"standby", "complete"}
             or abs(state["motion_report"]["live_velocity"]) > 0.001):
         raise ValueError("Printer must be ready, idle and homed on XYZ.")
-    return state["motion_report"]["live_position"][:3]
+    return state
 
 
-def move_to_object(printer, target, clearance):
-    start = position(printer)
+def position(printer):
+    return stationary_state(printer)["motion_report"]["live_position"][:3]
+
+
+def move_to_object(printer, target, clearance, travel_speed=5.):
+    state = stationary_state(printer)
+    start = state["motion_report"]["live_position"][:3]
     target = [round(value, 3) for value in target]
     if clearance <= target[2]:
         raise ValueError("The fitted top plus the 10 mm tip gap exceeds the verified clearance.")
@@ -104,9 +123,9 @@ def move_to_object(printer, target, clearance):
         {"axis": "z", "distance_mm": round(target[2] - transit, 3)},
     ]
     steps = [step for step in steps if step["distance_mm"] not in (0, [0, 0])]
-    speed = 5
+    speed, z_speed = axis_travel_speeds(state, travel_speed, xy_cap=MAX_SPEED)
     prepared = checked(printer, {"action": "preview", "steps": steps,
-                                "speed_mm_s": speed, "z_speed_mm_s": speed})["plan"]
+                                "speed_mm_s": speed, "z_speed_mm_s": z_speed})["plan"]
     if not same_position(prepared["start"], start) or not same_position(prepared["end"], target):
         raise ValueError("The printer position changed while planning. Start a new run.")
     result = run_prepared(printer, steps, speed, prepared)
@@ -144,9 +163,9 @@ class SimulationExperimenter:
     def observe(self):
         return self.vessels
 
-    def move(self, vessel):
+    def move(self, vessel, travel_speed=5.):
         return move_to_object(
-            self.printer, [vessel.x_mm, vessel.y_mm, vessel.height_mm + TIP_GAP_MM], 105
+            self.printer, [vessel.x_mm, vessel.y_mm, vessel.height_mm + TIP_GAP_MM], 105, travel_speed
         )
 
     def pulse(self, target):
@@ -163,8 +182,8 @@ class LiveExperimenter:
     def observe(self, frames, folder):
         return locate(frames, self.profile, folder)
 
-    def move(self, target):
-        return move_to_object(self.printer, target, self.profile["clearance_z_mm"])
+    def move(self, target, travel_speed=5.):
+        return move_to_object(self.printer, target, self.profile["clearance_z_mm"], travel_speed)
 
     def pulse(self, target):
         require_position(self.printer, target)

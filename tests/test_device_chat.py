@@ -86,6 +86,51 @@ class PumpSerialOpenTests(unittest.TestCase):
 
 
 class PointTravelTests(unittest.TestCase):
+    def test_home_uses_selected_travel_and_freezes_effective_axis_speeds(self):
+        printer = MockPrinter()
+        printer.state["toolhead"]["max_velocity"] = 42.5
+        printer.state["motion_limits"]["max_z_velocity"] = 11
+        request = {"text": "move home", "travel_speed_mm_s": 55, "thread_id": "desk"}
+        with patch("experiment.printer_chat.SSHPrinter", return_value=printer), patch.dict(
+                "os.environ", {"PRINTER_ALLOW_MOTION": "1"}):
+            run, text = printer_response(request, None)
+            self.assertIn("at 11 mm/s", text)
+            self.assertIn("at 42.5 mm/s", text)
+            self.assertEqual(run["plan"]["step_speeds_mm_s"], [11, 42.5])
+            self.assertEqual(printer.submitted_scripts, [])
+            printer.state["toolhead"]["max_velocity"] = 60
+            printer.state["motion_limits"]["max_z_velocity"] = 30
+            result, _ = printer_response({**request, "text": "approve move", "run_id": run["id"], "travel_speed_mm_s": 3}, run)
+            self.assertEqual(result["phase"], "completed")
+            self.assertEqual(printer.submitted_scripts, [
+                "G90\nG1 Z200.000 F660.000000\nM400\nG1 X100.000 Y222.000 F2550.000000\nM400"])
+
+    def test_explicit_typed_speed_overrides_selector_and_rejects_excessive_vertical_speed(self):
+        printer = MockPrinter()
+        request = {"text": "move 110 120 65 4.5", "travel_speed_mm_s": 50}
+        with patch("experiment.printer_chat.SSHPrinter", return_value=printer), patch.dict(
+                "os.environ", {"PRINTER_ALLOW_MOTION": "1"}):
+            run, _ = printer_response(request, None)
+            self.assertEqual(run["travel_speed_mm_s"], 4.5)
+            self.assertEqual(run["plan"]["step_speeds_mm_s"], [4.5, 4.5])
+            with self.assertRaisesRegex(ValueError, "Absolute speed"):
+                printer_response({**request, "text": "move 110 120 65 50"}, None)
+            for invalid in ("", None, True, 0.09, 61):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "speed"):
+                    printer_response({"text": "move 105 100 10", "travel_speed_mm_s": invalid}, None)
+            self.assertEqual(printer.submitted_scripts, [])
+
+    def test_firmware_limit_reduction_after_preview_blocks_approval(self):
+        printer = MockPrinter()
+        with patch("experiment.printer_chat.SSHPrinter", return_value=printer), patch.dict(
+                "os.environ", {"PRINTER_ALLOW_MOTION": "1"}):
+            run, _ = printer_response({"text": "move 110 120 45", "travel_speed_mm_s": 55}, None)
+            printer.state["motion_limits"]["max_z_velocity"] = 25
+            result, message = printer_response({"text": "approve move", "run_id": run["id"]}, run)
+            self.assertEqual(result["phase"], "failed")
+            self.assertIn("firmware velocity limit", message)
+            self.assertFalse(printer.submitted_scripts)
+
     def test_point_below_start_traverses_high_then_descends_at_registered_xy(self):
         printer = MockPrinter()
         for obj, key in (("toolhead", "position"), ("motion_report", "live_position"),

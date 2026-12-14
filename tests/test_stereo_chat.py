@@ -66,7 +66,8 @@ class StereoCaptureTests(TestCase):
         result = self.chat("analyze glass frames", frames=frames)
         self.assertTrue(result["glass_target_available"])
         setup = {"spot_offset_mm": [12, -5], "clearance_confirmed": True}
-        preview = self.chat(GLASS_MOVE, **setup)
+        preview = self.chat(GLASS_MOVE, travel_speed_mm_s=17, **setup)
+        self.assertEqual(self.app.run["plan"]["step_speeds_mm_s"], [17])
         x, y = result["bed_xy_mm"]
         np.testing.assert_allclose(self.app.run["plan"]["end"], [x - 12, y + 5, self.state["motion_report"]["live_position"][2]], atol=.001)
         self.assertEqual(self.printer.submitted_scripts, [])
@@ -126,7 +127,7 @@ class StereoCaptureTests(TestCase):
                 self.chat(GLASS_MOVE, drop_id=invalid_id, detection_revision=revision)
         with self.assertRaisesRegex(ValueError, "detection changed"):
             self.chat(GLASS_MOVE, drop_id=1, detection_revision=revision - 1)
-        preview = self.chat(GLASS_MOVE, drop_id=1, detection_revision=revision,
+        preview = self.chat(GLASS_MOVE, drop_id=1, detection_revision=revision, travel_speed_mm_s=37.5,
                             bed_xy_mm=[0, 0], raman_xy_mm=[0, 0], spot_offset_mm=[0, 0])
         self.assertEqual(preview["drop_id"], 1)
         self.assertEqual(self.app.run["plan"]["end"], [119., 62., self.state["motion_report"]["live_position"][2]])
@@ -135,7 +136,7 @@ class StereoCaptureTests(TestCase):
             self.chat("approve move", run_id=preview["run_id"])
         self.assertEqual(self.printer.submitted_scripts, [])
         self.assertEqual(self.chat("approve move", run_id=preview["run_id"], clearance_confirmed=True)["phase"], "completed")
-        self.assertTrue(self.printer.submitted_scripts)
+        self.assertIn("F2250.000000", self.printer.submitted_scripts[0])
 
     def test_mesh_retry_preserves_selected_drop_and_approval(self):
         from experiment.stereo_chat import GLASS_MOVE
@@ -306,7 +307,8 @@ class StereoCaptureTests(TestCase):
         self.assertEqual(self.chat("approve move", run_id=preview["run_id"])["phase"], "cancelled")
         self.verify()
         self.measure()
-        preview = self.chat("move to point 1 80 5")
-        result = self.chat("approve move", run_id=preview["run_id"])
+        preview = self.chat("move to point 1 80", travel_speed_mm_s=45)
+        self.assertEqual(self.app.run["plan"]["step_speeds_mm_s"], [30, 45])
+        result = self.chat("approve move", run_id=preview["run_id"], travel_speed_mm_s=3)
         self.assertEqual(result["phase"], "completed", result)
         self.assertTrue(self.printer.submitted_scripts)

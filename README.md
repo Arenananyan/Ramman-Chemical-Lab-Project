@@ -20,11 +20,15 @@ connected A4Tech cameras by their USB locations. It uses Apple's Command Line
 Tools and reads back manual mode, exposure 80, and gain 0. You can also pass
 the two USB location IDs from `ioreg -p IOUSB -w0` directly to the script.
 
-**Capture pair** saves both original PNGs and their combined view with the request in chat. Full HD produces two 1920 × 1080 frames and one 3840 × 1080 PNG. Calibrated mode produces 1024 × 576 frames. The browser waits for a new frame from each camera, then samples both in one turn. Frame timing is approximate because each camera has its own clock. Downloads remain available after reloading the same browser on the same origin. Deleting a chat removes its stored frames. A failed pose check still permits downloading the photos. Use **Stop cameras** to release them.
+In **Printer control**, **Capture pair** previews the path to the calibrated camera position at **X 100, Y 222.94, Z 200 mm**. Check the path and choose **Approve and capture**. Once the printer arrives and settles, the browser waits for a fresh frame from each camera and saves the pair after the server verifies the printer stayed in position. If the printer is already there, the desk still asks before taking the photos and skips the move. Choose **Cancel** at the preview to leave the printer and cameras idle.
+
+Set **Travel speed (mm/s)** to choose the speed for camera positioning, home and coordinate moves, slide and pump-head approaches, cylinder runs, returns, and demos. The browser remembers your setting from 0.1 to 60 mm/s and defaults to 30. Check the effective speeds in each move preview. Vertical travel is capped at 30 mm/s, and firmware limits or close approaches can require slower travel. Each approval uses the speeds shown in its preview. An explicit speed in a command such as `move 100 120 200 8` applies to that command.
+
+The chat keeps both original PNGs and their combined view. Full HD produces two 1920 × 1080 frames and one 3840 × 1080 PNG. Calibrated mode produces 1024 × 576 frames. Frame timing is approximate because each camera has its own clock. Downloads remain available after reloading the same browser on the same origin. Deleting a chat removes its stored frames. Use **Stop cameras** to release them.
 
 Send `detect object` to capture both cameras and locate the cylinder cap automatically. Before registration, the browser looks for a matching red or dark cap against the light paper and outlines it in both frames. Image-only results carry no printer coordinates or move target.
 
-In **Printer control**, send `detect glass` to capture a fresh Full HD pair, or choose **Detect glass in this pair** on a saved Full HD capture. Place one flat microscope slide on the graph paper with marks A through D visible in both cameras. Lab Agents outlines the slide in each view and estimates its center in bed X/Y. Detection reports bed X/Y. For a Raman approach, start with a fresh `detect glass` capture. Under **Position Raman head over glass**, review the prefilled spot offset from the [December 10 XY measurement](profiles/raman-glass-xy-20261210.json). With the nozzle at X 0, Y 0, the stationary Raman spot was over X 48, Y 1 mm. The printer target is the detected slide center minus (48, 1) mm. Leave Z blank for horizontal travel at the capture height, or enter the absolute printer Z verified for this slide and optical working distance. Keep the registered paper and slide fixed. Select **Preview Raman approach**, check the path and choose **Approve move**. The slide image supplies no surface Z. This workflow only positions the head.
+In **Printer control**, choose **Capture pair**, approve the Full HD capture, then choose **Detect glass**. You can also inspect a saved Full HD capture. Place one flat microscope slide on the graph paper with marks A through D visible in both cameras. Lab Agents outlines the slide in each view and estimates its center in bed X/Y. Detection reports bed X/Y. For a Raman approach, detect the glass in a fresh pair. Under **Position Raman head over glass**, review the prefilled spot offset from the [December 10 XY measurement](profiles/raman-glass-xy-20261210.json). With the nozzle at X 0, Y 0, the stationary Raman spot was over X 48, Y 1 mm. The printer target is the detected slide center minus (48, 1) mm. Leave Z blank for horizontal travel at the capture height, or enter the absolute printer Z verified for this slide and optical working distance. Keep the registered paper and slide fixed. Select **Preview Raman approach**, check the path and choose **Approve move**. The slide image supplies no surface Z. This workflow only positions the head.
 
 ### Pump-off dry run on the replacement bed
 
@@ -59,9 +63,7 @@ To rehearse this sequence with virtual devices, run `.venv/bin/python tests/serv
 
 ### Calibrate the pump outlets and Raman probe
 
-For the December 5 lab setup, copy [the four-pump calibration](profiles/tool-offsets.raman-20261205.json)
-to `profiles/tool-offsets.local.json` after verifying that the outlets are still mounted
-in their calibrated positions. For another setup, start from
+Glass positioning uses the [December 5 four-pump measurements](profiles/tool-offsets.raman-20261205.json) by default. A machine-specific `profiles/tool-offsets.local.json` takes precedence when present. For cylinder runs on the December 5 setup, copy the measured file to that local path after verifying the outlet mounts. For another setup, start from
 [the tool-offset template](profiles/tool-offsets.template.json). Each entry is independent.
 Leave unmeasured tools as `null`. Enter a measured pump entry as
 `{"tip_from_nozzle_mm": [dx, dy, dz]}`, with numbers in printer millimetres.
@@ -88,7 +90,7 @@ until **Return home** is approved.
 ### Registering a stereo measurement with the November bed
 
 1. Choose the two camera devices in calibration order. At the reference pose the first view shows the probe on the right and the second shows it on the left. Confirm that order in **Camera setup**. Browsers can change the order or rotate device identifiers. The saved slot labels are a starting suggestion after reconnecting.
-2. With the printer homed and idle at **Y = 222.94 mm**, send `capture pair`. The server compares live and commanded positions and Klipper's motion timestamp immediately before and after the capture. The home preset uses **Y = 222 mm**.
+2. With the printer homed and idle, send `capture pair`, review the path to **X 100, Y 222.94, Z 200 mm**, and choose **Approve and capture**. The server compares live and commanded positions and Klipper's motion timestamp immediately before and after the capture.
 3. Send `detect object` or select **Detect cylinder in this pair**. The local vision service looks for the three ink dots on the registered paper in both originals’ camera order and checks their six measured centers against the saved projections. When all six agree, the same request fits the cylinder and returns its estimated top-center printer XYZ. If a mark is hidden, ambiguous or displaced, the chat gives the reason. Manual fallback: select each physical paper registration mark (A, B, C) in both images and press **Verify A/B/C**. Click the approximate position, then tap the magnified original or use the arrows for one-pixel adjustments in the original image. The saved calibration projects all three marks into each camera. Agreement must be within 3 pixels at calibration resolution, or 5.625 pixels for Full HD. Full HD requires the original field of view, focus and camera mounting. Reconnecting, reversing cameras or changing resolution requires verifying the reference again.
 4. Select **Detect cylinder in this pair** or send `detect object` to acquire and fit a fresh pair. For a manual measurement, select the same physical point in both frames and send `determine`. Cylinder fits report the estimated top center, stereo dimensions and two-view fit quality. A manual estimate reports the two reprojection errors. The local vision server receives a JPEG copy for detection. Images never enter the Codex prompt.
 5. Send `move to point 1 200 5` to preview travel to point 1 at a final printer Z of 200 mm and 5 mm/s. XY travel stays at the higher of the starting and final Z. The head rises before crossing or descends at the destination. The requested Z must clear the measured surface by at least 10 mm. Inspect both path segments and approve at the setup. Points belong to their originating chat and capture. New captures, changed camera setup and page/server reloads require a fresh measurement before planning travel. Capture again whenever the object or cameras move.
@@ -101,7 +103,7 @@ To rehearse the full sequence locally, start the isolated desk from the reposito
 .venv/bin/python tests/serve_cylinder_dry_run.py
 ```
 
-Open [the dry-run desk](http://localhost:8770/) and send **run cylinder loop**. The desk supplies two synthetic camera streams, an in-memory printer and a simulated Nano. It runs the same reference check, cylinder fit, path planner and approval sequence as Printer control. Review the approach, approve the simulated 0.5-second pulse, and review the return to home. The home preset is X 100, Y 222, Z 200 mm at 30 mm/s. For another capture, click **Preview capture pose** and approve the simulated move back to X 100, Y 222.940, Z 200 mm.
+Open [the dry-run desk](http://localhost:8770/) and send **run cylinder loop**. The desk supplies two synthetic camera streams, an in-memory printer and a simulated Nano. It runs the same reference check, cylinder fit, path planner and approval sequence as Printer control. Review the approach, approve the simulated 0.5-second pulse, and review the return to home. The home preset is X 100, Y 222, Z 200 mm. For another capture, click **Preview capture pose** and approve the simulated move back to X 100, Y 222.940, Z 200 mm.
 
 On the [hardware desk](http://localhost:8769/), select **Printer control**. **Run cylinder loop** captures a fresh pair. After a registered fit, **move to it** previews an approach to the current cylinder. The pump outlet must coincide with the calibrated stock nozzle tip for this approach. The nozzle travels at clearance and stops 10 mm above the measured top. A separate approval confirms the outlet is aligned over an open receiver for one 0.5-second pulse. The Arduino must acknowledge completion before the app previews the return. The return path lifts to travel height before crossing to home. Every physical step has its own approval.
 
@@ -113,10 +115,10 @@ On the Linux PC with both A4Tech webcams connected, run
 `python3 webcams/serve.py` from the repository root. Open
 [localhost:8768](http://localhost:8768) and click **Connect cameras**. The
 server runs `camera-exposure.sh` automatically. The
-script uses USB ports 1 and 2 on the lab PC and sets both cameras to manual
+script identifies the two A4Tech FHD capture devices and sets both to manual
 exposure (80) and gain 0. If a camera resets, run the script again after
 reconnecting. On Debian or Ubuntu, install `v4l-utils` if needed. Check
-`ls -l /dev/v4l/by-path/` if the USB paths differ on another host.
+`v4l2-ctl --list-devices` to see the connected cameras.
 
 The saved eight-pair calibration is
 [`vision/raman-a4tech-20261124.json`](vision/raman-a4tech-20261124.json).
@@ -328,6 +330,14 @@ Open [Lab Agents](http://localhost:8769/), select **Pump control** (or **Printer
 
 To try the same controls using virtual hardware, run `.venv/bin/python tests/serve_cylinder_dry_run.py --pwm` and open the [simulator](http://localhost:8770/).
 
+Leave the duration blank or enter `pump 1 run 30` to preview a continuous
+forward run at 30%. After `approve pump 1 run`, keep the desk tab open. Stop the
+selected channel with `pump 1 off`, or stop both with `off` or `pump off`. The browser
+renews a two-second Arduino timer. Losing the connection lets that timer expire.
+
+In the command field, use **↑** and **↓** to recall messages sent in this chat.
+**Insert command** fills the field with an editable example.
+
 ### Fixed-power controllers
 
 Upload [timed_pump.ino](pump-control/timed_pump/timed_pump.ino) to the Arduino
@@ -423,6 +433,16 @@ originating thread. After an intervening conversation, use **Approve pulse** to 
 
 Choose **Capture pair**, then **Detect drops**. The desk uses that same pair to outline the glass and number the drops in both cameras. **Detect glass** displays just the slide outline. Click a number in either view or in the table to select it. Clear drops can appear as highlights, so the detector also checks for a corresponding footprint in both views. A one-camera candidate or an ambiguous reflection appears under **Review**.
 
+To place a pump outlet over the slide center, choose **Detect glass** in a fresh capture. Under **Position pump head over glass**, choose **Pump head** 1–4 and review **Outlet shift X** and **Outlet shift Y**. Each shift is the signed distance from the stock nozzle to that outlet, along the printer axes. The desk subtracts both shifts from the detected slide center. For example, a center at X 113, Y 32 mm and an outlet shift of X −43, Y −11 mm give a toolhead target of X 156, Y 43 mm. Each new detection starts with the selected pump's measured offset. To reuse a previous manual adjustment, choose **Use saved shift**. **Reset to measured** restores the measured values. For an outlet without a saved calibration, enter both measured shifts before requesting a preview.
+
+Above a Full HD capture, enable **Show pump reach** and select a pump head. The shaded area shows where the outlet can reach, and the dashed outline follows the registered bed in each view. The overlay aligns to the four paper marks in the original camera frames. The area comes from the printer's reported X/Y limits shifted by the outlet offset and clipped to the marked bed. Changing the offset updates the area. Hide the overlay to return to the close-up of the slide. The map describes horizontal travel; check Z and the path in the movement preview.
+
+Leave **Verified printer Z** blank to stay at the capture height, or enter an absolute printer Z you have measured for this setup. Confirm clearance for the mounted tips and tubing, then choose **Move pump to glass**. Review the travel path and choose **Approve move** to position the selected outlet over the glass center. A separate pump command controls dispensing.
+
+A glass target is available for movement for two minutes from capture. You can still inspect a saved image after the window expires. Use **Refresh capture and detect glass** in the pump form, then **Approve and capture**. The desk detects the glass in the new pair and carries your selected pump and Z into the form. Check clearance for the new target before previewing and approving the move.
+
+To dispense water at the current outlet position, choose **Dispense water drop** beside **Move pump to glass**. Check the pump number, enter **Power (%)** and **Run time (s)**, then choose **Preview drop**. Check the outlet and approve the displayed pump run or pulse. Each approval runs the pump forward once for the entered time. The desk remembers the last previewed settings for each pump. On timed PWM firmware, pumps 1 and 2 accept whole percentages from 1 to 100 and durations in 0.001 s increments. The four-channel fixed-power firmware supports 100% pulses from 0.100 to 2.000 s. The water volume produced by a pulse depends on the pump and tubing.
+
 Choose **Show Raman coordinates**, or ask the Photonics Assistant “Where should the Raman head go for the blue drop?” Both use the same detection and saved tool offset. **Preview approach** and “Move over it” use the selected drop. When several drops are visible without a selection, the assistant offers numbered choices. The preview uses the capture height. Focus Z requires a separate measurement. Saved pairs can be inspected again. A motion preview requires a fresh registered pair, and movement requires an explicit clearance check and approval.
 
 In **Printer control**, `move home` and `move X Y Z` travel in X/Y at the higher
@@ -432,6 +452,11 @@ at the destination. The preview shows each waypoint. Cylinder runs lift to their
 travel height before crossing the bed. When a saved bed mesh is active, choose **Clear mesh and retry
 preview** in the chat. This unloads compensation for the current session and
 keeps the saved profile. Review the new path before choosing **Approve move**.
+
+To clear an active mesh automatically when requesting a move preview, start the
+desk with `PRINTER_ALLOW_MOTION=1` and `RAMAN_AUTO_CLEAR_MESH=1`. The desk
+checks that the printer is idle, clears compensation for the session, and
+previews the path again. Choose **Approve move** to execute the reviewed path.
 
 The sidebar keeps a stable title, text, and experiment results for each chat in
 this browser. Opening the updated page migrates the earlier session history.
@@ -524,8 +549,8 @@ with `SSH_HOST` set to the printer address and `PRINTER_ALLOW_MOTION=1`.
 The pump port defaults to `/dev/cu.usbserial-110` and can be set with
 `PUMP_PORT` when launching the server.
 
-Live mode fits one upright cylinder from raw stereo frames. The head moves
-at 5 mm/s through the verified clearance and stops 10 mm above the fitted
+Live mode fits one upright cylinder from raw stereo frames. The head uses the
+selected travel speed up to the sequence and firmware limits, travels through the verified clearance and stops 10 mm above the fitted
 top. The controller rechecks the position after approval, then requests a
 single 0.5-second water pulse. The position approval expires after two minutes.
 The input frames, fit, and overlay are saved under `runs/experiment/`.

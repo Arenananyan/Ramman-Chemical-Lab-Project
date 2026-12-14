@@ -47,6 +47,21 @@ class CylinderLoopTests(unittest.TestCase):
         self.assertEqual(len(self.printer.submitted_scripts), 1)
         return step["run_id"]
 
+    def test_loop_return_reuses_selected_travel_speed(self):
+        run = self.send("run cylinder loop", travel_speed_mm_s=12.25)
+        self.assertEqual(run["travel_speed_mm_s"], 12.25)
+        pulse = self.send("approve move", run_id=run["run_id"], outlet_at_nozzle_tip=True, travel_speed_mm_s=2)
+        self.assertEqual(pulse["travel_speed_mm_s"], 12.25)
+        home = self.send("approve loop pulse", run_id=pulse["run_id"], open_receiver_aligned=True,
+                         travel_speed_mm_s=25)
+        self.assertEqual(home["travel_speed_mm_s"], 12.25)
+        result = self.send("approve move", run_id=home["run_id"], travel_speed_mm_s=1)
+        self.assertEqual(result["phase"], "completed")
+        for script in self.printer.submitted_scripts:
+            moves = [line for line in script.splitlines() if line.startswith("G1 ")]
+            self.assertTrue(moves)
+            self.assertTrue(all("F735.000000" in line for line in moves), script)
+
     def test_end_to_end_each_approval_once(self):
         pulse = self.pulse_stage()
         with self.assertRaisesRegex(ValueError, "open receiver|receiver is open"):

@@ -11,7 +11,7 @@ from .printer_chat import NUMBER, printer_query
 
 sys.path.insert(0, str(ROOT / "vision"))
 
-VISION_COMMANDS = {"camera pose", "begin capture", "finish capture", "invalidate camera setup",
+VISION_COMMANDS = {"camera pose", "begin capture", "finish capture", "invalidate camera setup", "map pump reach",
                    "verify reference", "detect object", "analyze glass frames", "analyze drops frames", "measure point"}
 CAPTURE_SIZES = ((1024, 576), (1920, 1080))
 POSE_TOLERANCE_MM = .005
@@ -46,6 +46,14 @@ def capture_pose():
         return {"capture_pose": live, "motion_time": state["toolhead"].get("print_time")}
     except (KeyError, TypeError) as error:
         raise ValueError("Incomplete printer status. Read its status again before measuring.") from error
+
+
+def require_capture_target(pose, target):
+    stamp = pose.get("motion_time")
+    if type(stamp) not in (int, float) or not math.isfinite(stamp):
+        raise ValueError("Printer motion timestamps are unavailable. Stationarity could not be verified.")
+    if math.dist(vector(pose["capture_pose"], 3), target) > POSE_TOLERANCE_MM:
+        raise ValueError("The printer is away from the registered capture position. Prepare a fresh capture.")
 
 
 def read_pair(frames, size, cv2, np):
@@ -122,7 +130,12 @@ class StereoSession:
             raise ValueError("This pair is no longer current. Capture again in this chat with the connected cameras.")
         return self.pair
 
-    def begin(self, request):
+    def begin(self, request, *, capture_target=None):
+        if capture_target is not None:
+            self.pair = None
+            if not isinstance(capture_target, (tuple, list)):
+                raise ValueError("Expected three capture coordinates.")
+            capture_target = tuple(vector(list(capture_target), 3))
         keys = {key: field_id(request, key) for key in ("capture_id", "thread_id", "setup_id")}
         size = tuple(vector(request.get("image_size"), 2))
         if size not in CAPTURE_SIZES:
@@ -145,23 +158,37 @@ class StereoSession:
             pair["dry_run_id"] = field_id(request, "run_id")
             self.verified_setup = None
         pair["glass_capture"] = not replacement and request.get("glass_capture") is True and size == (1920, 1080)
-        self.pair = pair
         try:
             pair["before"] = capture_pose()
+            if capture_target is not None:
+                require_capture_target(pair["before"], capture_target)
+                pair["capture_target"] = capture_target
         except ValueError as error:
+            if capture_target is not None:
+                raise
             pair["reason"] = str(error)
+        self.pair = pair
         return {"capture_id": keys["capture_id"]}
 
     def finish(self, request, profile=None, calibration=None):
         pair = self.require_current(request)
         if pair["finished"]:
             raise ValueError("This pair was already captured.")
+        target = pair.get("capture_target")
+        if target is not None:
+            # Publish a reserved pair only after all final checks and result generation succeed.
+            self.pair = None
         pair["finished"] = True
         if not pair["reason"]:
             try:
-                if time.monotonic() - pair["started"] > 15:
+                deadline = pair["started"] + 15
+                if time.monotonic() > deadline:
                     raise ValueError("The capture took too long. Take a fresh pair.")
                 after = capture_pose()
+                if target is not None:
+                    require_capture_target(after, target)
+                    if time.monotonic() > deadline:
+                        raise ValueError("The capture took too long. Take a fresh pair.")
                 before = pair["before"]
                 if math.dist(before["capture_pose"], after["capture_pose"]) > POSE_TOLERANCE_MM:
                     raise ValueError("The printer moved during capture. Capture again when stationary.")
@@ -177,7 +204,10 @@ class StereoSession:
                     from measure_point import require_capture_y
                     require_capture_y(profile, before["capture_pose"][1])
                     require_capture_y(profile, after["capture_pose"][1])
+                pair["after"] = after
             except ValueError as error:
+                if target is not None:
+                    raise
                 pair["reason"] = (str(error) if "finite numbers" not in str(error)
                                   else "Printer motion timestamps are unavailable. Stationarity could not be verified.")
         result = {"capture_id": pair["capture_id"], "pose_error": pair["reason"],
@@ -186,6 +216,8 @@ class StereoSession:
         if "dry_run_id" not in pair and not pair.get("glass_capture"):
             from reference_marks import reference_projections
             result["reference_projections"] = reference_projections(pair["size"], profile, calibration)
+        if target is not None:
+            self.pair = pair
         return result
 
     def detect_dry_cap(self, request):
@@ -243,12 +275,15 @@ class StereoSession:
         return {"reference_pixels": pixels, "framing_verified": True, "summary": f"Registration A/B/C verified in both views. "
                 f"Maximum residual {worst:.2f} px (limit {REFERENCE_TOLERANCE_PX * scale:.2f} px)."}
 
-    def current_glass_target(self, request):
+    def current_glass_target(self, request, *, capture_target=None):
         pair = self.require_current(request)
         if not pair.get("glass_xy") or time.monotonic() >= pair["started"] + GLASS_FRESH_SECONDS:
             raise ValueError("Capture a fresh pair and detect the slide or drops again before previewing.")
         pose = capture_pose()
         before = pair["before"]
+        if capture_target is not None:
+            for observation in (before, pair.get("after", {}), pose):
+                require_capture_target(observation, capture_target)
         if (pose["motion_time"] != before["motion_time"] or
                 math.dist(pose["capture_pose"], before["capture_pose"]) > POSE_TOLERANCE_MM):
             raise ValueError("The printer moved since the glass capture. Capture a new pair and repeat detection.")
@@ -288,7 +323,9 @@ class StereoSession:
         from replacement_bed import IMAGE_SIZE
 
         pair = self.pair
-        current = (pair and pair.get("glass_capture") and pair["finished"] and not pair["reason"]
+        current = (pair and pair["size"] == IMAGE_SIZE and "dry_run_id" not in pair
+                   and (pair.get("glass_capture") or "capture_target" in pair)
+                   and pair["finished"] and not pair["reason"]
                    and all(pair[k] == request.get(k) for k in ("capture_id", "thread_id", "setup_id")))
         if current:
             # Invalidate the previous results even if a replacement analysis fails.
@@ -297,6 +334,7 @@ class StereoSession:
             pair.pop("glass_xy", None)
             pair.pop("drop_targets", None)
             pair.pop("drop_offset", None)
+            pair.pop("pump_tip_baselines", None)
         try:
             images = read_pair(request.get("frames"), IMAGE_SIZE, cv2, np)
             if drops:
@@ -325,10 +363,10 @@ class StereoSession:
         if remaining > 0:
             pair["glass_xy"] = vector(result["bed_xy_mm"], 2)
             result["glass_target_available"] = offset is not None
+            result["detection_revision"] = pair["reference_version"]
             if drops:
                 pair["drop_targets"] = targets
                 pair["drop_offset"] = offset
-                result["detection_revision"] = pair["reference_version"]
         return result
 
     def move_command(self, request):
@@ -348,6 +386,15 @@ class StereoSession:
         return f"move {point['x']:.3f} {point['y']:.3f} {travel_z}" + (f" {speed}" if speed else "")
 
     def respond(self, intent, request):
+        if intent == "map pump reach":
+            import cv2
+            import numpy as np
+            from glass_slide import bed_to_image, registered_bed_views
+            from replacement_bed import IMAGE_SIZE
+
+            capture_id = field_id(request, "capture_id")
+            images = read_pair(request.get("frames"), IMAGE_SIZE, cv2, np)
+            return {"capture_id": capture_id, "bed_to_image": bed_to_image(*registered_bed_views(images))}
         if intent in {"analyze glass frames", "analyze drops frames"}:
             return self.analyze_slide(request, drops=intent == "analyze drops frames")
         if intent == "camera pose":

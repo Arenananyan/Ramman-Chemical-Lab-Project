@@ -27,8 +27,21 @@ def bed_transform(gray, anchors, patches, camera):
     if np.linalg.norm(shifts[0] - shifts[1]) > 16:
         return None
     top = []
-    for estimate in expected[:2] + shifts.mean(axis=0):
+    for j, estimate in enumerate(expected[:2] + shifts.mean(axis=0)):
         x, y = np.rint(estimate).astype(int)
+        # The pen can look gray after exposure changes. Match its registered
+        # appearance near the position predicted from the two bottom marks.
+        patch = patches[19 * camera : 19 * camera + 19, 19 * j : 19 * j + 19]
+        search = gray[y - 22 : y + 23, x - 22 : x + 23]
+        scores = cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (u, v) = cv2.minMaxLoc(scores)
+        if score >= 0.78:
+            scores[max(0, v - 3) : v + 4, max(0, u - 3) : u + 4] = -1
+            if np.linalg.norm([u - 13, v - 13]) > 13 or scores.max() >= max(0.78, score - 0.05):
+                return None
+            top.append([x + u - 13, y + v - 13])
+            continue
+        # Earlier registrations have different lettering around the same ink dots.
         roi = gray[y - 15 : y + 16, x - 15 : x + 16]
         _, _, stats, centers = cv2.connectedComponentsWithStats(np.uint8(roi < 65))
         choices = []
@@ -108,8 +121,8 @@ def slide_candidates(bed, proposals):
     return candidates
 
 
-def glass_geometry(images):
-    """Return the visible slide and its pixel-to-rectified-bed transforms in capture order."""
+def registered_bed_views(images):
+    """Identify the physical camera of each frame and its pixel-to-rectified-paper transform."""
     if len(images) != 2 or any(im.shape != (IMAGE_SIZE[1], IMAGE_SIZE[0], 3) for im in images):
         raise ValueError("Glass detection needs two Full HD camera frames.")
     _, anchors, patches, _ = load_registration()
@@ -121,7 +134,22 @@ def glass_geometry(images):
             orders.append((order, matrices))
     if len(orders) != 1:
         raise ValueError("Could not identify the four bed marks in both views. Keep A through D visible.")
-    order, matrices = orders[0]
+    return orders[0]
+
+
+def bed_to_image(order, matrices):
+    """Map physical bed XY in mm to original image pixels, in the browser's frame order."""
+    paper = np.array([[SCALE, 0, MARGIN], [0, SCALE, MARGIN], [0, 0, 1]], dtype=float)
+    projections = [None, None]
+    for index, matrix in zip(order, matrices):
+        projection = np.linalg.solve(matrix, paper)
+        projections[index] = (projection / projection[2, 2]).tolist()
+    return projections
+
+
+def glass_geometry(images):
+    """Return the visible slide and its pixel-to-rectified-bed transforms in capture order."""
+    order, matrices = registered_bed_views(images)
     views = []
     beds = [cv2.warpPerspective(images[i], matrix, (690, 690)) for i, matrix in zip(order, matrices)]
     proposals = [box for bed in beds for box in slide_proposals(bed)]
@@ -154,6 +182,7 @@ def glass_geometry(images):
     center = ((a.mean(0) + b.mean(0)) / 2 - MARGIN) / SCALE
     result = {
         "glass_outlines": outlines,
+        "bed_to_image": bed_to_image(order, matrices),
         "bed_xy_mm": center.tolist(),
         "summary": f"Glass slide detected. Estimated center on the marked bed: X {center[0]:.1f}, Y {center[1]:.1f} mm. Surface Z is unmeasured.",
     }

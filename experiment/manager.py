@@ -9,10 +9,12 @@ import time
 from uuid import uuid4
 
 from .experimenter import (
-    ROOT, LiveExperimenter, PrinterError, SimulationExperimenter, coordinates, load_profile,
+    ROOT, LiveExperimenter, PrinterError, SimulationExperimenter, coordinates, load_profile, requested_travel_speed,
 )
 from .cylinder_loop import LOOP_START, PULSE_APPROVAL, advance_loop, prepare_approach
 from . import dry_run
+from . import glass_pump
+from .glass_pump import PUMP_GLASS_MOVE
 from .groq import CoordinatorError, GroqCoordinator
 from .lab_assistant import CLIENT_ACTIONS, ChatFailure, answer_question, natural_route
 from .printer_chat import (
@@ -22,7 +24,7 @@ from .printer_chat import (
 from .pump_chat import PumpChat, pump as pump_driver
 from .slide_assistant import DROP_ACTIONS, slide_context, slide_route
 from .scientist import GOAL, Scientist
-from .stereo_chat import GLASS_MOVE, VISION_COMMANDS, StereoSession, measured_raman_offset_xy
+from .stereo_chat import GLASS_MOVE, VISION_COMMANDS, StereoSession, measured_raman_offset_xy, require_capture_target
 
 
 START = {"start", "start demo", "run demo", "start experiment"}
@@ -41,12 +43,18 @@ PUMP_READS = {"pump status", "pump firmware"} | {
     prefix + action for prefix in PUMP_PREFIXES for action in ("status", "firmware")
 }
 PUMP_STOPS = {"pump off"} | {prefix + "off" for prefix in PUMP_PREFIXES}
+PREPARE_PAIR = "prepare capture pair"
+APPROVE_PAIR = "approve capture pair"
+PAIR_PHASES = {"awaiting", "capture_ready", "capturing"}
 
 
-def capture_stage(owner, with_pump, raman=False):
-    return {"id": uuid4().hex, "mode": "printer", "phase": "awaiting", "thread_id": owner,
-            "dry_stage": "capture", "expires": time.monotonic() + dry_run.FRESH_SECONDS,
-            "pump_enabled": with_pump, "raman_positioning": raman}
+def capture_stage(owner, with_pump, raman=False, *, travel_speed=None):
+    run = {"id": uuid4().hex, "mode": "printer", "phase": "awaiting", "thread_id": owner,
+           "dry_stage": "capture", "expires": time.monotonic() + dry_run.FRESH_SECONDS,
+           "pump_enabled": with_pump, "raman_positioning": raman}
+    if travel_speed is not None:
+        run["travel_speed_mm_s"] = travel_speed
+    return run
 
 
 class Experiment:
@@ -64,6 +72,7 @@ class Experiment:
         self.pwm_runs = {}
 
     def available(self):
+        calibration, _ = glass_pump.calibration_info()
         llm = {
             "groq_model": self.coordinator.model if self.coordinator and self.coordinator.configured else None,
             "scientist_engine": self.scientist.engine,
@@ -71,6 +80,7 @@ class Experiment:
             "simulation_only": self.simulation_only,
             "printer_available": not self.simulation_only and bool(os.environ.get("SSH_HOST")),
             "pump_configured": not self.simulation_only and bool(os.environ.get("PUMP_PORT")),
+            **calibration,
         }
         if self.simulation_only:
             return {"live_available": False, "reason": "Server started in simulation-only mode.", **llm}
@@ -108,6 +118,8 @@ class Experiment:
         if mode not in (None, "printer", "simulation", "live"):
             raise ValueError("Unknown experiment mode.")
         discuss = request.get("chat_only") is True or intent.startswith("ask ")
+        if mode == "printer" and intent == "off" and not discuss:
+            intent = "pump off"
         # Stopping manual operation is global, even when the originating chat was removed.
         if mode == "printer" and intent in PUMP_STOPS and not discuss:
             parked = self.run
@@ -131,8 +143,8 @@ class Experiment:
         if mode == "printer":
             pump_command = (intent in {"pump on", "pump off", "pump firmware", "pump status", "pump pulse", "pump run status"} |
                             PUMP_APPROVALS or intent.startswith(("pump pulse ", *PUMP_PREFIXES)))
-            exact = (internal or intent == GLASS_MOVE or intent.startswith("move to point ") or is_printer_command(intent) or pump_command
-                     or intent in LOOP_START or intent in CYLINDER_COMMANDS or intent == PULSE_APPROVAL)
+            exact = (internal or intent in {GLASS_MOVE, PUMP_GLASS_MOVE} or intent.startswith("move to point ") or is_printer_command(intent) or pump_command
+                     or intent in LOOP_START or intent in CYLINDER_COMMANDS or intent in {PULSE_APPROVAL, PREPARE_PAIR, APPROVE_PAIR})
         else:
             exact = intent in START | APPROVE | REJECT | {"status"}
 
@@ -173,8 +185,10 @@ class Experiment:
                 raise ValueError("This chat was deleted.")
             pending = self.run
             # At the low waypoint only the pulse approval expires. Keep the return path available.
-            if (pending and pending["phase"] == "awaiting" and pending.get("dry_stage") != "at_target"
+            if (pending and pending["phase"] in PAIR_PHASES and pending.get("dry_stage") != "at_target"
                     and time.monotonic() >= pending["expires"]):
+                if pending["phase"] == "capturing":
+                    self.stereo.forget_thread(pending["thread_id"])
                 pending["phase"] = "expired"
             if mode == "printer" and intent == "pump run status":
                 tracked = self.pwm_runs.get(thread)
@@ -189,11 +203,26 @@ class Experiment:
             active_cylinder = pending and pending.get("dry_stage") and pending["phase"] == "awaiting"
             if mode == "printer" and intent in PUMP_READS:
                 return self.pump_reply(intent)
+            pair_active = pending and pending.get("capture_pair") and pending["phase"] in PAIR_PHASES
+            if pair_active:
+                if mode == "printer" and intent in STATUS_COMMANDS:
+                    return self.respond(intent, request)
+                if mode == "printer" and intent == "invalidate camera setup":
+                    result = self.stereo.respond(intent, request)
+                    if pending["phase"] == "capturing" and pending["setup_id"] == request.get("setup_id"):
+                        pending["phase"] = "cancelled"
+                    return result
+                return self.advance_capture_pair(intent, request, pending)
+            if intent == APPROVE_PAIR or request.get("capture_pair_run"):
+                raise ValueError("There is no matching capture approval. Choose Capture pair again.")
             mesh_pending = pending and "mesh_retry" in pending and pending["phase"] == "awaiting"
             if mode == "printer" and (intent == CLEAR_AND_PREVIEW or (mesh_pending and intent == "cancel")):
                 return self.resolve_mesh_preview(request, pending)
             if mesh_pending and not (mode == "printer" and intent in STATUS_COMMANDS | VISION_COMMANDS):
                 raise ValueError("Resolve the bed mesh preview in its chat before another equipment command.")
+            if pending and pending.get("glass_pump_channel") and pending["phase"] == "awaiting":
+                if mode != "printer" or intent not in STATUS_COMMANDS | VISION_COMMANDS | {"approve move", "cancel"}:
+                    raise ValueError("Approve or cancel the pump head approach before another equipment command.")
             if pending and pending.get("pump_channel") and pending["phase"] == "awaiting":
                 if mode != "printer" or intent not in PUMP_APPROVALS | {"cancel"}:
                     raise ValueError("Approve or cancel the pending pump pulse before another equipment command.")
@@ -218,7 +247,7 @@ class Experiment:
         except ActiveBedMesh:
             # Save only the parameters of an initial preview. Never retry an approval,
             # a partially executed route or a pump command after a mesh change.
-            preview_command = (intent in CYLINDER_START | LOOP_START | {"move home", GLASS_MOVE}
+            preview_command = (intent in CYLINDER_START | LOOP_START | {"move home", GLASS_MOVE, PUMP_GLASS_MOVE, PREPARE_PAIR}
                                or MOVE_COMMAND.fullmatch(intent) or intent.startswith("move to point "))
             if (mode != "printer" or not preview_command or
                     (self.run and self.run["phase"] == "awaiting")):
@@ -228,9 +257,13 @@ class Experiment:
             if not thread:
                 raise ValueError("Open a printer chat to review clearing the active bed mesh.")
             retry = {"mode": "printer", "text": intent, "thread_id": thread}
+            if "travel_speed_mm_s" in request:
+                retry["travel_speed_mm_s"] = request["travel_speed_mm_s"]
+            if intent == PREPARE_PAIR and "capture_speed_mm_s" in request:
+                retry["capture_speed_mm_s"] = request["capture_speed_mm_s"]
             mesh_run = {"id": uuid4().hex, "mode": "printer", "thread_id": thread, "phase": "awaiting",
                         "expires": time.monotonic() + 120, "mesh_retry": retry}
-            if intent.startswith("move to point ") or intent in LOOP_START or intent == GLASS_MOVE:
+            if intent.startswith("move to point ") or intent in LOOP_START or intent in {GLASS_MOVE, PUMP_GLASS_MOVE}:
                 pair = self.stereo.require_current(request)
                 retry.update(capture_id=pair["capture_id"], setup_id=pair["setup_id"])
                 mesh_run["reference_version"] = pair["reference_version"]
@@ -238,7 +271,13 @@ class Experiment:
                     for key in ("spot_offset_mm", "clearance_confirmed", "working_z_mm", "drop_id", "detection_revision"):
                         if key in request:
                             retry[key] = request[key]
+                if intent == PUMP_GLASS_MOVE:
+                    for key in ("pump_channel", "pump_tip_offset_xy_mm", "clearance_confirmed", "working_z_mm", "detection_revision"):
+                        if key in request:
+                            retry[key] = request[key]
             self.run = mesh_run
+            if os.environ.get("RAMAN_AUTO_CLEAR_MESH") == "1":
+                return self.clear_mesh_and_preview(request, mesh_run)
             return self.reply(mesh_run, ("Printer", "The bed mesh is active. Clear it for this session to preview "
                                          "the path. Saved profiles stay on the printer. Movement has a separate approval."))
         finally:
@@ -251,6 +290,9 @@ class Experiment:
         if request["text"] == "cancel":
             run["phase"] = "cancelled"
             return self.reply(run, ("Printer", "Bed mesh change cancelled."))
+        return self.clear_mesh_and_preview(request, run)
+
+    def clear_mesh_and_preview(self, request, run):
         # Consume before any device I/O, even if the acknowledgement is lost.
         run["phase"] = "failed"
         retry = run["mesh_retry"]
@@ -263,6 +305,9 @@ class Experiment:
                 if (pair["capture_id"] != retry["capture_id"] or pair["setup_id"] != retry["setup_id"]
                         or pair["reference_version"] != run["reference_version"]):
                     raise ValueError("The camera capture changed. Request a fresh preview.")
+                if retry["text"] == PUMP_GLASS_MOVE:
+                    self.require_idle_pump_head()
+                    glass_pump.prepare(self.stereo, retry)
             printer_query({"action": "mesh-clear"})
             messages.append(("Printer", "Bed mesh compensation is off for this session."))
             self.run = None
@@ -280,6 +325,60 @@ class Experiment:
             result.update(run_id=run["id"], mode="printer", phase="completed")
         result["messages"][:0] = self.reply(None, *messages)["messages"]
         return result
+
+    def advance_capture_pair(self, intent, request, run):
+        if (request.get("mode") != "printer" or run["thread_id"] != request.get("thread_id")
+                or run["id"] != request.get("run_id")):
+            raise ValueError("Finish or cancel the camera capture in its originating chat.")
+        phase = run["phase"]
+        if intent == "cancel":
+            if phase == "capturing":
+                self.stereo.forget_thread(run["thread_id"])
+            run["phase"] = "cancelled"
+            return self.reply(run, ("Camera", "Capture cancelled."))
+        if intent == APPROVE_PAIR and phase == "awaiting":
+            # Consume the approval before any I/O. A partially executed route cannot be retried.
+            run["phase"] = "failed"
+            messages = []
+            if run["legs"]:
+                state = dry_run.checked_stationary(run)
+                if time.monotonic() >= run["expires"]:
+                    raise ValueError("The camera path preview expired. Choose Capture pair again.")
+                arrival = dry_run.follow_route(run, run["legs"], state, messages)
+            else:
+                _, arrival = dry_run.read_stationary()
+                dry_run.require_same_pose(arrival, run["pose"])
+            require_capture_target(arrival, dry_run.CAMERA_POSE)
+            run.update(phase="capture_ready", arrival=arrival, expires=time.monotonic() + dry_run.FRESH_SECONDS)
+            return {**self.reply(run, *messages), "capture_pair_ready": True}
+        if request.get("capture_pair_run") is True and request.get("registration") != "replacement-bed":
+            if intent == "begin capture" and phase == "capture_ready":
+                run["phase"] = "failed"
+                result = self.stereo.begin(request, capture_target=dry_run.CAMERA_POSE)
+                try:
+                    dry_run.require_same_pose(self.stereo.require_current(request)["before"], run["arrival"])
+                except ValueError:
+                    self.stereo.forget_thread(run["thread_id"])
+                    raise
+                run.update(phase="capturing", capture_id=result["capture_id"], setup_id=request["setup_id"],
+                           expires=time.monotonic() + 15)
+                return {**result, "run_id": run["id"], "phase": "capturing"}
+            if intent == "finish capture" and phase == "capturing":
+                if any(request.get(key) != run[key] for key in ("capture_id", "setup_id")):
+                    raise ValueError("The capture or camera setup changed. Choose Capture pair again.")
+                run["phase"] = "failed"
+                try:
+                    result = self.stereo.respond(intent, request)
+                except (OSError, ValueError):
+                    self.stereo.forget_thread(run["thread_id"])
+                    raise
+                run["phase"] = "completed"
+                return {**result, "run_id": run["id"], "phase": "completed"}
+        raise ValueError("Use the current capture approval or cancel in its originating chat.")
+
+    def require_idle_pump_head(self):
+        if self.pump.timed is not None or self.pump.port is not None:
+            raise ValueError("Stop the pump before positioning its head over the glass.")
 
     def pump_reply(self, intent):
         if self.simulation_only:
@@ -304,19 +403,27 @@ class Experiment:
         support_query = None
         power = None
         if words[2] == "run":
-            if len(words) != 5:
-                raise ValueError("Use pump N run SIGNED_PERCENT SECONDS. For example, pump 2 run -40 3.5.")
-            channel, power, duration_ms = pump_driver.pwm_parameters(channel, words[3], words[4])
-            duration = duration_ms / 1000
+            if len(words) == 4 or words[4:] in (["until", "off"], ["infinite"]):
+                channel, power = pump_driver.pwm_power(channel, words[3])
+                duration = None
+            elif len(words) == 5:
+                channel, power, duration_ms = pump_driver.pwm_parameters(channel, words[3], words[4])
+                duration = duration_ms / 1000
+            else:
+                raise ValueError("Use pump N run SIGNED_PERCENT [SECONDS]. Leave out seconds to run until off.")
             direction = "forward" if power > 0 else "reverse"
-            settings = f"{direction} · {abs(power)}% · {duration} s"
+            if duration is None:
+                prompt = (f"Start pump {channel} {direction} at {abs(power)}% until you type off? "
+                          "Check the outlet and keep this tab connected. Enter")
+            else:
+                prompt = f"Pump {channel} · {direction} · {abs(power)}% · {duration} s. Check the outlet, then submit"
             support_query = ["pump", str(channel), "pwm", "firmware"]
         else:
             match = NUMBERED_PULSE.fullmatch(intent)
             if not match:
                 raise ValueError("Use pump 2 pulse SECONDS, for example pump 2 pulse 0.5.")
             duration = dry_run.checked_duration(float(match[2]))
-            settings = f"{duration:g} s"
+            prompt = f"Pump {channel} · {duration:g} s. Check the outlet, then submit"
             if channel > 1:
                 support_query = ["pump", str(channel), "status"]
         run = {"id": uuid4().hex, "mode": "printer", "phase": "awaiting", "thread_id": thread,
@@ -334,8 +441,7 @@ class Experiment:
             raise
         if run["phase"] != "awaiting":
             return self.reply(run, ("Pump", f"Pump {channel} preview cancelled."))
-        message = (f"Pump {channel} · {settings}. Check the outlet, then submit "
-                   f"approve pump {channel} {words[2]} or cancel.")
+        message = f"{prompt} approve pump {channel} {words[2]} or cancel."
         return self.reply(run, ("Pump", message))
 
     def decide_numbered_pulse(self, intent, request, run):
@@ -356,11 +462,18 @@ class Experiment:
 
         try:
             if action == "run":
-                job = self.pump.start_timed(channel, run["power_percent"], run["pulse_seconds"], before_pulse=check_approval)
+                duration = run["pulse_seconds"]
+                if duration is None:
+                    job = self.pump.start_continuous(channel, run["power_percent"], before_pulse=check_approval)
+                else:
+                    job = self.pump.start_timed(channel, run["power_percent"], duration, before_pulse=check_approval)
                 run["timed_job"] = job
                 self.pwm_runs[run["thread_id"]] = run
                 self.refresh_timed(run)
-                return self.reply(run, ("Pump", job.message))
+                result = self.reply(run, ("Pump", job.message))
+                if duration is None and job.phase == "pulsing":
+                    result["pump_token"] = job.continuous_token
+                return result
             message, _ = self.pump.respond(["pump", str(channel), "pulse", str(run["pulse_seconds"])],
                                            before_pulse=check_approval)
         except (ValueError, OSError):
@@ -392,12 +505,13 @@ class Experiment:
                 raise ValueError("Enable printer motion on the local server before starting a cylinder run.")
             with_pump = intent == "start cylinder pump run"
             raman = intent == "start raman positioning"
+            travel_speed = requested_travel_speed(request)
             if raman:
                 dry_run.tool_offset("raman_probe")
             off, _ = self.pump.respond(["pump", "off"])
             run, messages = dry_run.prepare_capture(request)
             if run is None:
-                run = capture_stage(owner, with_pump, raman)
+                run = capture_stage(owner, with_pump, raman, travel_speed=travel_speed)
             else:
                 run.update(pump_enabled=with_pump, raman_positioning=raman)
             self.run = run
@@ -426,7 +540,8 @@ class Experiment:
         if stage == "prepare" and intent == "approve dry preparation":
             self.run, messages = dry_run.approve_route(self.stereo, self.pump, request, run)
             if self.run["phase"] == "completed":
-                self.run = capture_stage(owner, run.get("pump_enabled", False), run.get("raman_positioning", False))
+                self.run = capture_stage(owner, run.get("pump_enabled", False), run.get("raman_positioning", False),
+                                         travel_speed=run.get("travel_speed_mm_s"))
             return self.reply(self.run, *messages)
         if stage == "capture":
             if intent == "begin capture" and request.get("registration") == "replacement-bed":
@@ -462,6 +577,8 @@ class Experiment:
                 request = {**request, "cylinder_pump_channel": run["cylinder_pump_channel"]}
             if stage == "review" and "cylinder_power_percent" not in request and "cylinder_power_percent" in run:
                 request = {**request, "cylinder_power_percent": run["cylinder_power_percent"]}
+            if "travel_speed_mm_s" not in request and "travel_speed_mm_s" in run:
+                request = {**request, "travel_speed_mm_s": run["travel_speed_mm_s"]}
             review, messages = dry_run.prepare_route(self.stereo, request, with_pump=run.get("pump_enabled", False),
                                                      raman=run.get("raman_positioning", False))
             if review.get("pump_enabled"):
@@ -499,7 +616,7 @@ class Experiment:
                 raise ValueError("Stop the active timed pump run before deleting this chat.")
             self.pwm_runs.pop(thread, None)
             self.deleted_threads.add(thread)
-            if self.run and self.run["phase"] == "awaiting":
+            if self.run and self.run["phase"] in PAIR_PHASES:
                 owner = self.run.get("thread_id")
                 legacy_owner = owner is None and request.get("run_id") == self.run["id"]
                 if owner == thread or legacy_owner:
@@ -517,8 +634,27 @@ class Experiment:
         if request.get("mode") == "printer":
             if self.simulation_only:
                 raise ValueError("Server started in simulation-only mode.")
+            if intent == PREPARE_PAIR:
+                if self.run and self.run["phase"] in PAIR_PHASES:
+                    raise ValueError("Finish or cancel the pending operation before starting a capture.")
+                if self.pump.port is not None:
+                    raise ValueError("Stop the active pump before preparing a camera capture.")
+                speed = dry_run.capture_pair_speed(request)
+                run = dry_run.camera_position_preview(request, capture_speed=speed)
+                run.update(capture_pair=True, capture_speed_mm_s=speed, travel_speed_mm_s=speed)
+                self.run = run
+                if run["legs"]:
+                    prompt = f"Move to the calibrated camera position and capture both frames? Review the path: {run['motion']}."
+                else:
+                    prompt = f"The printer is at the calibrated camera position ({run['motion']}). Capture both frames?"
+                return self.reply(run, ("Camera", prompt))
             if intent in VISION_COMMANDS:
-                return self.stereo.respond(intent, request)
+                result = self.stereo.respond(intent, request)
+                if intent in {"analyze glass frames", "analyze drops frames", "map pump reach"}:
+                    current = self.stereo.require_current(request) if "detection_revision" in result else None
+                    glass_pump.attach_calibrations(current, result)
+                    glass_pump.attach_reach_map(result)
+                return result
             if intent in LOOP_START:
                 if run and run["phase"] == "awaiting":
                     raise ValueError("Resolve the pending approval before starting a cylinder loop.")
@@ -530,7 +666,12 @@ class Experiment:
             if intent == PULSE_APPROVAL:
                 raise ValueError("There is no matching cylinder loop pulse to approve.")
             point_move = intent.startswith("move to point ")
-            if intent == GLASS_MOVE:
+            pump_head = None
+            if intent == PUMP_GLASS_MOVE:
+                self.require_idle_pump_head()
+                command, pump_head = glass_pump.prepare(self.stereo, request)
+                request = {**request, "text": command}
+            elif intent == GLASS_MOVE:
                 request = {**request, "text": self.stereo.glass_move_command(request)}
             elif point_move:
                 request = {**request, "text": self.stereo.move_command(request)}
@@ -541,7 +682,10 @@ class Experiment:
                         raise ValueError("Camera setup changed.")
                     pair = self.stereo.require_current(request)
                     if run.get("glass_move"):
-                        self.stereo.current_glass_target(request)
+                        self.stereo.current_glass_target(request, capture_target=dry_run.CAMERA_POSE if "glass_pump_channel" in run else None)
+                        if "glass_pump_channel" in run:
+                            self.require_idle_pump_head()
+                            glass_pump.verify_approval(pair, run, request)
                         if "drop_id" in run and pair.get("drop_offset") != measured_raman_offset_xy():
                             raise ValueError("The Raman calibration changed. Detect the drops again.")
                     elif self.stereo.verified_setup != pair["setup"]:
@@ -555,13 +699,19 @@ class Experiment:
                 if "drop_id" in run and request.get("clearance_confirmed") is not True:
                     raise ValueError("Confirm the registered slide and clearance for this drop before approving the move.")
             visible_run, message = printer_response(request, run)
+            if pump_head is not None:
+                dx, dy = pump_head["pump_tip_offset_xy_mm"]
+                message = (f"Pump {pump_head['glass_pump_channel']} above the detected slide center. "
+                           f"Tip offset X {dx:g}, Y {dy:g} mm. {message}")
             if intent == GLASS_MOVE and "drop_id" in request:
                 message = f"Raman approach for drop {request['drop_id']}. " + message
             if visible_run is not None:
                 visible_run["thread_id"] = thread
-                if (point_move or intent == GLASS_MOVE) and visible_run is not run:
-                    if intent == GLASS_MOVE:
+                if (point_move or intent in {GLASS_MOVE, PUMP_GLASS_MOVE}) and visible_run is not run:
+                    if intent in {GLASS_MOVE, PUMP_GLASS_MOVE}:
                         visible_run["glass_move"] = True
+                        if pump_head is not None:
+                            visible_run.update(pump_head)
                         if "drop_id" in request:
                             visible_run["drop_id"] = request["drop_id"]
                     visible_run.update(capture_id=request["capture_id"], setup_id=request["setup_id"],
@@ -618,13 +768,14 @@ class Experiment:
         mode = request.get("mode")
         if mode not in {"simulation", "live"}:
             raise ValueError("Choose simulation or live mode.")
+        travel_speed = requested_travel_speed(request, 5.)
         if mode == "simulation":
             experimenter = SimulationExperimenter(request.get("layout", "short-left"))
-            return self.start_simulation(experimenter)
+            return self.start_simulation(experimenter, travel_speed)
         if self.simulation_only:
             raise ValueError("Server started in simulation-only mode.")
 
-        run = {"id": uuid4().hex, "phase": "positioning", "mode": mode}
+        run = {"id": uuid4().hex, "phase": "positioning", "mode": mode, "travel_speed_mm_s": travel_speed}
         self.run = run
         messages = []
         try:
@@ -644,7 +795,7 @@ class Experiment:
                 messages.append(("Groq coordinator", summary))
                 if action == "hold":
                     raise ValueError("The Groq coordinator held the vision-to-motion handoff.")
-            target = experimenter.move(target)
+            target = experimenter.move(target, travel_speed)
         except (OSError, PrinterError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
             run["phase"] = "failed"
             return self.reply(run, *messages, ("Coordinator", f"Run stopped before pumping. {error}"))
@@ -653,9 +804,9 @@ class Experiment:
         return self.reply(run, *messages, ("Motion", f"Head reported at {coordinates(target)}."),
                           ("Coordinator", "Is the head in the right position over the object? Check both views, then answer yes or no."))
 
-    def start_simulation(self, experimenter):
+    def start_simulation(self, experimenter, travel_speed=5.):
         run = {"id": uuid4().hex, "phase": "positioning", "mode": "simulation",
-               "experimenter": experimenter}
+               "experimenter": experimenter, "travel_speed_mm_s": travel_speed}
         self.run = run
         messages = [
             ("Operator", GOAL),
@@ -685,7 +836,7 @@ class Experiment:
             ):
                 raise ValueError("The target must be the uniquely shorter vessel in this measurement.")
             messages.append(("Manager", f"Position the simulated head above vessel {vessel_id}."))
-            target = experimenter.move(vessel)
+            target = experimenter.move(vessel, travel_speed)
             run["selected_vessel"] = vessel_id
             messages.append(("Experimenter", f"Mock printer confirmed {coordinates(target)}."))
         except (OSError, PrinterError, ValueError) as error:
@@ -734,6 +885,11 @@ class Experiment:
                   "messages": [{"role": role, "text": text} for role, text in messages]}
         if run:
             result["mode"] = run["mode"]
+            if "travel_speed_mm_s" in run:
+                result["travel_speed_mm_s"] = run["travel_speed_mm_s"]
+            if run.get("capture_pair") and run["phase"] == "awaiting":
+                result["capture_pair_pending"] = True
+                result["capture_speed_mm_s"] = run["capture_speed_mm_s"]
             if "mesh_retry" in run and run["phase"] == "awaiting":
                 result["mesh_clear_required"] = True
         if run and run.get("vessels"):
@@ -761,6 +917,11 @@ class Experiment:
                 result.update(z_min_exclusive=dry_run.CONTACT_Z, z_max_exclusive=dry_run.TRAVEL_Z)
         if run and "drop_id" in run:
             result["drop_id"] = run["drop_id"]
+        if run and "glass_pump_channel" in run:
+            result["glass_pump_channel"] = run["glass_pump_channel"]
+            result["pump_tip_offset_xy_mm"] = list(run["pump_tip_offset_xy_mm"])
+            result["capture_id"] = run["capture_id"]
+            result["detection_revision"] = run["reference_version"]
         if run and "motion" in run:
             result["motion"] = run["motion"]
         return result

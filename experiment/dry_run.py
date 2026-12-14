@@ -4,13 +4,14 @@ import os
 import time
 from uuid import uuid4
 
-from .experimenter import ROOT, vector
+from .experimenter import ROOT, axis_travel_speeds, requested_travel_speed, vector
 from .printer_chat import ActiveBedMesh, describe_position, execute_move, printer_error_message, printer_query
 from .pump_chat import pump as pump_driver
 from .stereo_chat import field_id
 from printer_policy import (
-    SafetyError, check_state, check_target, firmware_speed_limits, fixed_z_offset,
-    mesh_active, number, plan_absolute, same_position, travel_limits,
+    SafetyError, absolute_travel_timing, check_state,
+    check_target, firmware_speed_limits, fixed_z_offset, mesh_active, number, plan_absolute,
+    same_position, travel_limits,
 )
 
 HOME = (100., 222., 200.)
@@ -50,8 +51,14 @@ def checked_z(value):
     return z
 
 
-def preview(stage, request, state, pose, legs):
-    if os.getenv("PRINTER_ALLOW_MOTION") != "1":
+def travel_speeds(state, requested, *, default_xy):
+    if requested is None:
+        return default_xy, 5.
+    return axis_travel_speeds(state, requested)
+
+
+def preview(request, state, pose, legs, *, travel_speed=None):
+    if legs and os.getenv("PRINTER_ALLOW_MOTION") != "1":
         raise ValueError("Motion is disabled on this server.")
     limits = travel_limits(state)
     xy_limit, z_limit = firmware_speed_limits(state)
@@ -59,25 +66,43 @@ def preview(stage, request, state, pose, legs):
     motion = [describe_position(previous)]
     for endpoint, speed in legs:
         check_target(endpoint, limits)
-        if speed > (xy_limit if previous[2] == endpoint[2] else z_limit):
-            raise ValueError("A dry-run leg exceeds the current firmware velocity limit.")
+        if not 0 < speed <= (xy_limit if previous[2] == endpoint[2] else z_limit):
+            raise ValueError("A dry-run leg is outside the current firmware velocity limits.")
+        absolute_travel_timing(previous, endpoint, speed, clearance_path=True)
         motion.append(f"{describe_position(endpoint)} at {speed:g} mm/s")
         previous = endpoint
-    return {"mode": "printer", "phase": "awaiting", "dry_stage": stage, "id": uuid4().hex,
-            "thread_id": field_id(request, "thread_id"), "expires": time.monotonic() + FRESH_SECONDS,
-            "pose": pose, "legs": legs, "motion": " → ".join(motion),
-            "limits": limits, "z_offset": fixed_z_offset(state)}
+    run = {"mode": "printer", "phase": "awaiting", "id": uuid4().hex,
+           "thread_id": field_id(request, "thread_id"), "expires": time.monotonic() + FRESH_SECONDS,
+           "pose": pose, "legs": legs, "motion": " → ".join(motion),
+           "limits": limits, "z_offset": fixed_z_offset(state)}
+    if travel_speed is not None:
+        run["travel_speed_mm_s"] = travel_speed
+    return run
+
+
+def capture_pair_speed(request):
+    if "travel_speed_mm_s" not in request and "capture_speed_mm_s" in request:
+        request = {"travel_speed_mm_s": request["capture_speed_mm_s"]}
+    return requested_travel_speed(request, 30.)
+
+
+def camera_position_preview(request, *, capture_speed=None):
+    state, pose = read_stationary()
+    x, y, z = pose["capture_pose"]
+    legs = []
+    if not same_position((x, y, z), CAMERA_POSE):
+        xy_speed, z_speed = travel_speeds(state, capture_speed, default_xy=5.)
+        transit = max(round(z, 3), TRAVEL_Z)
+        legs = [((round(x, 3), round(y, 3), transit), z_speed),
+                ((*CAMERA_POSE[:2], transit), xy_speed), (CAMERA_POSE, z_speed)]
+    return preview(request, state, pose, legs, travel_speed=capture_speed)
 
 
 def prepare_capture(request):
-    state, pose = read_stationary()
-    x, y, z = pose["capture_pose"]
-    if same_position((x, y, z), CAMERA_POSE):
+    run = camera_position_preview(request, capture_speed=requested_travel_speed(request))
+    if not run["legs"]:
         return None, [("Camera", "Ready to capture at the registered camera position.")]
-    transit = max(round(z, 3), TRAVEL_Z)
-    legs = [((round(x, 3), round(y, 3), transit), 5),
-            ((*CAMERA_POSE[:2], transit), 5), (CAMERA_POSE, 5)]
-    run = preview("prepare", request, state, pose, legs)
+    run["dry_stage"] = "prepare"
     return run, [("Printer", "Review the pump-off path to the camera position. " + run["motion"])]
 
 
@@ -138,13 +163,21 @@ def confirm_channel(request, run):
         raise ValueError("The pump power or direction differs from the reviewed approach.")
 
 
-def read_tool_profiles():
+def read_tool_profiles(*, fallback=None):
+    path = TOOL_OFFSETS
     try:
-        profiles = json.loads(TOOL_OFFSETS.read_text())
-    except FileNotFoundError:
-        profiles = {}
+        try:
+            raw = path.read_text()
+        except FileNotFoundError:
+            if fallback is None:
+                return {}
+            if path.is_symlink():
+                raise
+            path = fallback
+            raw = path.read_text()
+        profiles = json.loads(raw)
     except (OSError, ValueError) as error:
-        raise ValueError("Cannot read profiles/tool-offsets.local.json.") from error
+        raise ValueError(f"Cannot read the tool calibration file {path.name}.") from error
     if not isinstance(profiles, dict):
         raise ValueError("Tool offsets must be a JSON object.")
     return profiles
@@ -217,6 +250,7 @@ def recheck_tool(run):
 
 
 def prepare_route(stereo, request, *, with_pump=False, raman=False):
+    travel_speed = requested_travel_speed(request)
     pair, xy = current_cap(stereo, request)
     channel = cylinder_channel(request) if with_pump else None
     tool = "raman_probe" if raman else f"pump_{channel}" if with_pump else None
@@ -253,12 +287,15 @@ def prepare_route(stereo, request, *, with_pump=False, raman=False):
                          f"That requires toolhead X {nozzle_xy[0]:g}, Y {nozzle_xy[1]:g} mm. {available}")
     high = (*nozzle_xy, TRAVEL_Z)
     low = (*nozzle_xy, nozzle_z)
-    legs = [((*CAMERA_POSE[:2], TRAVEL_Z), 5), (high, 10)]
+    xy_speed, z_speed = travel_speeds(state, travel_speed, default_xy=10.)
+    legs = [((*CAMERA_POSE[:2], TRAVEL_Z), z_speed), (high, xy_speed)]
     # As in the supervised run, approach the last 15 mm at reduced speed.
     if nozzle_z + 15 < TRAVEL_Z:
-        legs.append(((*nozzle_xy, round(nozzle_z + 15, 3)), 5))
-    legs.extend([(low, 2), (high, 5), ((*HOME[:2], TRAVEL_Z), 10), (HOME, 5)])
-    run = preview("review", request, state, pose, legs)
+        legs.append(((*nozzle_xy, round(nozzle_z + 15, 3)), z_speed))
+    legs.extend([(low, min(z_speed, 2.)), (high, min(z_speed, 5.)),
+                 ((*HOME[:2], TRAVEL_Z), xy_speed), (HOME, z_speed)])
+    run = preview(request, state, pose, legs, travel_speed=travel_speed)
+    run["dry_stage"] = "review"
     run.update(target_z=reference_z, printer_target=low, capture_id=pair["capture_id"], setup_id=pair["setup_id"],
                reference_version=pair["reference_version"], cap_xy=xy,
                expires=pair["started"] + FRESH_SECONDS)

@@ -13,10 +13,15 @@
   <link rel="stylesheet" href="stereo.css?v=slide-desk">
   <script src="app.js?v=chat-v2" defer></script>
   <script src="chat-history.js" defer></script>
+  <script src="command-history.js" defer></script>
   <script src="stereo.js?v=slide-desk" defer></script>
   <script src="drop-workspace.js" defer></script>
   <script src="slide-assistant.js" defer></script>
+  <script src="glass-pump.js" defer></script>
+  <script src="pump-reach.js" defer></script>
   <script src="dry-run.js?v=tool-reach-pwm" defer></script>
+  <script src="capture-pair.js" defer></script>
+  <script src="water-drop.js" defer></script>
   <script src="experiment.js?v=slide-desk-pumps" defer></script>
 </head>
 <body>
@@ -94,9 +99,13 @@
                 <input type="number" id="pwm-power" min="1" max="100" step="1" value="50" required>
               </label>
               <label><span data-label="Duration (seconds)">Duration (seconds)</span>
-                <input type="number" id="pwm-seconds" min="0.001" max="4294967.295" step="0.001" value="0.5" required>
+                <input type="number" id="pwm-seconds" min="0.001" max="4294967.295" step="0.001" aria-describedby="pwm-duration-help">
+                <small id="pwm-duration-help" data-label="Leave blank to run until off.">Leave blank to run until off.</small>
               </label>
             </div>
+            <label class="check-label"><input type="checkbox" id="pwm-until-off">
+              <span data-label="Run until off">Run until off</span>
+            </label>
             <div class="actions">
               <button type="submit" class="button primary" id="pwm-preview" data-label="Preview run">Preview run</button>
             </div>
@@ -231,7 +240,54 @@
       </details>
 
       <div id="slide-layout">
-        <section id="slide-workspace" hidden></section>
+        <section id="slide-workspace" hidden>
+          <div id="slide-inspection-results">
+            <div class="slide-inspection-heading"></div>
+            <div id="pump-reach-controls" hidden>
+              <label class="check-label"><input id="pump-reach-toggle" type="checkbox">
+                <span data-label="Show pump reach">Show pump reach</span></label>
+              <label for="pump-reach-channel" data-label="Pump head">Pump head</label>
+              <select id="pump-reach-channel">
+                <option value="1" data-label="Pump 1">Pump 1</option>
+                <option value="2" data-label="Pump 2">Pump 2</option>
+                <option value="3" data-label="Pump 3">Pump 3</option>
+                <option value="4" data-label="Pump 4">Pump 4</option>
+              </select>
+              <p id="pump-reach-status" role="status" hidden></p>
+            </div>
+            <div class="slide-inspection-body"></div>
+          </div>
+          <form id="glass-pump-form" hidden>
+            <fieldset>
+              <legend data-label="Position pump head over glass">Position pump head over glass</legend>
+              <label for="glass-pump-channel" data-label="Pump head">Pump head</label>
+              <select id="glass-pump-channel">
+                <option value="1" data-label="Pump 1">Pump 1</option>
+                <option value="2" data-label="Pump 2">Pump 2</option>
+                <option value="3" data-label="Pump 3">Pump 3</option>
+                <option value="4" data-label="Pump 4">Pump 4</option>
+              </select>
+              <p id="glass-pump-target" tabindex="-1"></p>
+              <button type="button" class="button primary" id="glass-pump-refresh" data-label="Refresh capture and detect glass" hidden>Refresh capture and detect glass</button>
+              <label class="check-label"><input type="checkbox" id="glass-pump-clearance" required>
+                <span data-label="I verified the slide position and clearance for this outlet, tubing and travel path.">I verified the slide position and clearance for this outlet, tubing and travel path.</span></label>
+              <button type="submit" class="button primary" id="glass-pump-preview" data-label="Move pump to glass">Move pump to glass</button>
+              <small data-label="Review the path, then approve the move.">Review the path, then approve the move.</small>
+              <p data-label="With the toolhead stationary, enter outlet position minus stock nozzle position in printer X/Y.">With the toolhead stationary, enter outlet position minus stock nozzle position in printer X/Y.</p>
+              <div class="glass-pump-fields">
+                <label><span data-label="Outlet shift X (mm)">Outlet shift X (mm)</span>
+                  <input id="glass-pump-shift-x" type="number" step="any" required></label>
+                <label><span data-label="Outlet shift Y (mm)">Outlet shift Y (mm)</span>
+                  <input id="glass-pump-shift-y" type="number" step="any" required></label>
+                <label><span data-label="Verified printer Z (mm)">Verified printer Z (mm)</span>
+                  <input id="glass-pump-z" type="number" step="any" aria-describedby="glass-pump-z-help"></label>
+              </div>
+              <small id="glass-pump-z-help" data-label="Leave Z blank to keep the capture height.">Leave Z blank to keep the capture height.</small>
+              <button type="button" class="text-button" id="glass-pump-reset" data-label="Reset to measured">Reset to measured</button>
+              <button type="button" class="text-button" id="glass-pump-use-saved" data-label="Use saved shift" hidden>Use saved shift</button>
+            </fieldset>
+          </form>
+        </section>
         <div class="slide-chat-column">
           <header id="slide-chat-header" hidden><h2 data-label="Photonics assistant">Photonics assistant</h2><small id="pump-connection"></small><button type="button" id="printer-connection" class="text-button"></button></header>
       <section id="conversation" class="conversation" aria-label="Experiment conversation" hidden>
@@ -255,17 +311,66 @@
 
     <div class="composer-dock">
       <div class="composer-stack">
-        <div id="slide-actions" hidden>
+        <div id="composer-actions" hidden>
+          <label id="travel-speed-setting" for="travel-speed" hidden>
+            <span data-label="Travel speed (mm/s)">Travel speed (mm/s)</span>
+            <input id="travel-speed" type="number" inputmode="decimal" min="0.1" max="60" step="any" value="30" required>
+          </label>
           <button type="button" data-slide-command="capture pair"><svg aria-hidden="true"><use href="#i-scan"></use></svg><span data-label="Capture pair">Capture pair</span></button>
           <button type="button" data-slide-command="detect glass"><svg aria-hidden="true"><use href="#i-eye"></use></svg><span data-label="Detect glass">Detect glass</span></button>
+          <button id="slide-move-pump" type="button" class="next-action" hidden><svg aria-hidden="true"><use href="#i-arrow"></use></svg><span data-label="Move pump to glass">Move pump to glass</span></button>
+          <button id="dispense-water-drop" type="button" aria-controls="water-drop-form" aria-expanded="false" hidden><span data-label="Dispense water drop">Dispense water drop</span></button>
           <button type="button" data-slide-command="detect drops"><svg aria-hidden="true"><use href="#i-optic"></use></svg><span data-label="Detect drops">Detect drops</span></button>
           <button type="button" data-slide-command="show raman coordinates"><svg aria-hidden="true"><use href="#i-eye"></use></svg><span data-label="Show Raman coordinates">Show Raman coordinates</span></button>
           <button type="button" data-slide-command="preview approach"><svg aria-hidden="true"><use href="#i-arrow"></use></svg><span data-label="Preview approach">Preview approach</span></button>
         </div>
+        <form id="water-drop-form" aria-labelledby="dispense-water-drop" hidden>
+          <label for="water-drop-channel"><span data-label="Pump output">Pump output</span>
+            <select id="water-drop-channel">
+              <option value="1" data-label="Pump 1">Pump 1</option>
+              <option value="2" data-label="Pump 2">Pump 2</option>
+              <option value="3" data-label="Pump 3">Pump 3</option>
+              <option value="4" data-label="Pump 4">Pump 4</option>
+            </select>
+          </label>
+          <label for="water-drop-power"><span data-label="Power (%)">Power (%)</span>
+            <input type="number" id="water-drop-power" min="1" max="100" step="1" required>
+          </label>
+          <label for="water-drop-seconds"><span data-label="Run time (s)">Run time (s)</span>
+            <input type="number" id="water-drop-seconds" min="0.001" max="4294967.295" step="0.001" required>
+          </label>
+          <button type="submit" class="button primary" id="water-drop-preview" data-label="Preview drop">Preview drop</button>
+          <small id="water-drop-note" data-label="One forward pulse at the current outlet position.">One forward pulse at the current outlet position.</small>
+          <small id="water-drop-fixed" data-label="Pumps 3 and 4 require four-channel firmware and run at 100% for 0.100–2.000 s." hidden>Pumps 3 and 4 require four-channel firmware and run at 100% for 0.100–2.000 s.</small>
+        </form>
         <form id="chat-form" class="composer">
           <label class="sr-only" for="chat-input" data-label="Message the coordinator">Message the coordinator</label>
           <input id="chat-input" name="message" placeholder="Ask your lab to do something…" maxlength="2000" autocomplete="off" required>
           <div class="composer-bottom">
+            <details id="command-suggestions" class="command-suggestions">
+              <summary data-label="Insert command">Insert command</summary>
+              <div class="command-menu">
+                <div id="demo-suggestions">
+                  <button type="button">start demo</button>
+                  <button type="button">status</button>
+                </div>
+                <div id="printer-suggestions" hidden>
+                  <button type="button">status</button>
+                  <button type="button">preview 100 222 200</button>
+                  <button type="button">capture pair</button>
+                  <button type="button">detect drops</button>
+                </div>
+                <div id="pump-suggestions" hidden>
+                  <button type="button">pump firmware</button>
+                  <button type="button">pump status</button>
+                  <button type="button">pump 1 run 30</button>
+                  <button type="button">pump 2 run -40 1.5</button>
+                  <button type="button">pump 1 pulse 0.5</button>
+                  <button type="button">pump 1 off</button>
+                  <button type="button">off</button>
+                </div>
+              </div>
+            </details>
             <span class="composer-hint"><svg aria-hidden="true"><use href="#i-optic"></use></svg><span id="composer-hint" data-label="Try start demo or status">Try start demo or status</span></span>
             <button id="send" class="send-button" type="submit" aria-label="Send command"><svg aria-hidden="true"><use href="#i-send"></use></svg></button>
           </div>
