@@ -84,3 +84,16 @@ class WebDryRunTests(TestCase):
         with self.assertRaises(ValueError):
             self.send("approve dry run", run_id=review["run_id"], target_z=90, clearance_confirmed=True)
         self.assertEqual(self.printer.submitted_scripts, before)
+
+    def test_mesh_clear_resumes_only_the_initial_cylinder_preview(self):
+        self.printer.state["bed_mesh"]["profile_name"] = "default"
+        prompt = self.send("start cylinder pump run")
+        self.assertTrue(prompt["mesh_clear_required"])
+        self.assertEqual(self.printer.state["bed_mesh"]["profile_name"], "default")
+        result = self.send("clear mesh and retry preview", run_id=prompt["run_id"])
+        self.assertTrue(result["pump_enabled"])
+        self.assertEqual(result["dry_stage"], "prepare")
+        self.assertEqual(result["phase"], "awaiting")
+        self.assertNotEqual(result["run_id"], prompt["run_id"])
+        self.assertEqual(self.printer.submitted_scripts, [])
+        self.assertTrue(all(c.args == (["pump", "off"],) for c in self.pump.call_args_list))

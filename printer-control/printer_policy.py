@@ -103,9 +103,14 @@ def fixed_z_offset(state):
 
 
 def check_state(state, start_z=None, stationary=False, z_range=None, speed_limit=MAX_SPEED,
-                allow_startup_zero=False, required_axes='xyz', bounds=None, z_bounds=None, z_offset=0.0):
+                allow_startup_zero=False, required_axes='xyz', bounds=None, z_bounds=None, z_offset=0.0,
+                allow_mesh_z_correction=False):
     """Checks both interpolated live position and queued toolhead position."""
-    if obj(state, 'webhooks').get('state') != 'ready':
+    firmware_state = obj(state, 'webhooks').get('state')
+    if firmware_state == 'shutdown':
+        raise SafetyError('Klipper is not ready (shutdown). Inspect the head and clear the bed, '
+                          'then restart the firmware and home all axes at the printer.')
+    if firmware_state != 'ready':
         raise SafetyError('Klipper is not ready')
     if obj(state, 'print_stats').get('state') not in ('standby', 'complete', 'cancelled'):
         raise SafetyError('Printer must be idle, not printing or paused')
@@ -155,15 +160,17 @@ def check_state(state, start_z=None, stationary=False, z_range=None, speed_limit
                               'queued XYZ=%r; live XYZ=%r; live velocity=%r mm/s' %
                               (label, point[2], start_z, queued, live, velocity))
         if not missing_live and z_range is not None and not z_range[0] - POSITION_TOLERANCE <= point[2] <= z_range[1] + POSITION_TOLERANCE:
-            raise SafetyError('Reported Z is outside the planned Z range')
+            raise SafetyError('Reported Z is outside the planned Z range: %s Z=%.6f mm, planned %.6f to %.6f mm; '
+                              'queued XYZ=%r; live XYZ=%r' % (label, point[2], *z_range, queued, live))
     if stationary:
         if velocity > 0.001 or not same_position(live, queued):
             raise SafetyError('Printer is moving, has queued motion, or live status has not settled')
         if any(abs(a - b) > 1e-6 for a, b in zip(queued, machine)):
-            if (all(abs(a - b) <= 1e-6 for a, b in zip(queued[:2], machine[:2]))
-                    and mesh_active(state.get('bed_mesh'))):
+            if (any(abs(a - b) > 1e-6 for a, b in zip(queued[:2], machine[:2]))
+                    or not mesh_active(state.get('bed_mesh'))):
+                raise SafetyError('Toolhead and G-code positions disagree. Check the printer coordinates before retrying.')
+            if not allow_mesh_z_correction:
                 raise SafetyError('Toolhead and G-code Z disagree with bed mesh active; ' + CLEAR_MESH_HINT)
-            raise SafetyError('Toolhead and G-code positions disagree. Check the printer coordinates before retrying.')
     return queued, live
 
 
@@ -281,6 +288,7 @@ def plan_absolute(state, target, speed, *, clearance_path=False):
     if timeout > 300:
         raise SafetyError('Movement is too long/slow for the 300-second watchdog deadline')
     return {'absolute': True, 'clearance_path': clearance_path, 'target': dict(zip(('x', 'y', 'z'), requested)),
+            'leg_scripts': ['G90\n' + line + '\nM400' for line in lines if line.startswith('G1 ')] if clearance_path else [],
             'start': start, 'end': end, 'targets': targets, 'bounds': limits['x'] + limits['y'],
             'z_bounds': limits['z'], 'firmware_limits_mm': limits,
             'z_range': [min(start[2], end[2]), max(start[2], end[2])],

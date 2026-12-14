@@ -1,5 +1,6 @@
 """Local stereo geometry and the lifetime of a measurement and its move target."""
 from base64 import b64decode
+import json
 import math
 import re
 import sys
@@ -11,11 +12,23 @@ from .printer_chat import NUMBER, printer_query
 sys.path.insert(0, str(ROOT / "vision"))
 
 VISION_COMMANDS = {"camera pose", "begin capture", "finish capture", "invalidate camera setup",
-                   "verify reference", "detect object", "measure point"}
+                   "verify reference", "detect object", "analyze glass frames", "analyze drops frames", "measure point"}
 CAPTURE_SIZES = ((1024, 576), (1920, 1080))
 POSE_TOLERANCE_MM = .005
 REFERENCE_TOLERANCE_PX = 3.0  # At the native calibration resolution.
+GLASS_MOVE = "preview raman head over glass"
+GLASS_FRESH_SECONDS = 120
 POINT_MOVE = re.compile(rf"move to point ([1-9][0-9]{{0,5}}) {NUMBER}(?: {NUMBER})?")
+
+
+def measured_raman_offset_xy():
+    try:
+        profile = json.loads((ROOT / "profiles/raman-glass-xy-20261210.json").read_text())
+        nozzle = vector(profile["nozzle_xy_mm"], 2)
+        spot = vector(profile["raman_spot_xy_mm"], 2)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise ValueError("The saved Raman XY calibration is unavailable. Check the calibration file.") from error
+    return [s - n for s, n in zip(spot, nozzle)]
 
 
 def capture_pose():
@@ -131,6 +144,7 @@ class StereoSession:
         if replacement:
             pair["dry_run_id"] = field_id(request, "run_id")
             self.verified_setup = None
+        pair["glass_capture"] = not replacement and request.get("glass_capture") is True and size == (1920, 1080)
         self.pair = pair
         try:
             pair["before"] = capture_pose()
@@ -159,7 +173,7 @@ class StereoSession:
                     from replacement_bed import CAPTURE_XYZ
                     if any(math.dist(p["capture_pose"], CAPTURE_XYZ) > POSE_TOLERANCE_MM for p in (before, after)):
                         raise ValueError("Take a fresh pair at the replacement bed’s registered capture position.")
-                else:
+                elif not pair.get("glass_capture"):
                     from measure_point import require_capture_y
                     require_capture_y(profile, before["capture_pose"][1])
                     require_capture_y(profile, after["capture_pose"][1])
@@ -169,7 +183,7 @@ class StereoSession:
         result = {"capture_id": pair["capture_id"], "pose_error": pair["reason"],
                   "capture_pose": pair.get("before", {}).get("capture_pose"),
                   "framing_verified": pair["setup"] == self.verified_setup}
-        if "dry_run_id" not in pair:
+        if "dry_run_id" not in pair and not pair.get("glass_capture"):
             from reference_marks import reference_projections
             result["reference_projections"] = reference_projections(pair["size"], profile, calibration)
         return result
@@ -229,6 +243,94 @@ class StereoSession:
         return {"reference_pixels": pixels, "framing_verified": True, "summary": f"Registration A/B/C verified in both views. "
                 f"Maximum residual {worst:.2f} px (limit {REFERENCE_TOLERANCE_PX * scale:.2f} px)."}
 
+    def current_glass_target(self, request):
+        pair = self.require_current(request)
+        if not pair.get("glass_xy") or time.monotonic() >= pair["started"] + GLASS_FRESH_SECONDS:
+            raise ValueError("Capture a fresh pair and detect the slide or drops again before previewing.")
+        pose = capture_pose()
+        before = pair["before"]
+        if (pose["motion_time"] != before["motion_time"] or
+                math.dist(pose["capture_pose"], before["capture_pose"]) > POSE_TOLERANCE_MM):
+            raise ValueError("The printer moved since the glass capture. Capture a new pair and repeat detection.")
+        return pair
+
+    def glass_move_command(self, request):
+        pair = self.current_glass_target(request)
+        if "drop_id" in request:
+            drop_id = request["drop_id"]
+            revision = request.get("detection_revision")
+            if type(revision) is not int or revision != pair["reference_version"]:
+                raise ValueError("Drop detection changed. Select a drop from the current results.")
+            if type(drop_id) is not int or drop_id not in pair.get("drop_targets", {}):
+                raise ValueError("Select a drop matched in both views before previewing an approach.")
+            if measured_raman_offset_xy() != pair["drop_offset"]:
+                raise ValueError("The Raman calibration changed. Detect the drops again.")
+            x, y = pair["drop_targets"][drop_id]
+        else:
+            if "detection_revision" in request:
+                raise ValueError("Select a drop from the current results.")
+            if request.get("clearance_confirmed") is not True:
+                raise ValueError("Confirm the registered paper position and clearance for the Raman head.")
+            dx, dy = vector(request["spot_offset_mm"], 2) if "spot_offset_mm" in request else measured_raman_offset_xy()
+            center_x, center_y = pair["glass_xy"]
+            x, y = center_x - dx, center_y - dy
+        z = request.get("working_z_mm")
+        if z is None:
+            z = pair["before"]["capture_pose"][2]
+        else:
+            z, = vector([z], 1)
+        return f"move {x:.3f} {y:.3f} {z:.3f}"
+
+    def analyze_slide(self, request, *, drops):
+        import cv2
+        import numpy as np
+        from glass_slide import detect_glass
+        from replacement_bed import IMAGE_SIZE
+
+        pair = self.pair
+        current = (pair and pair.get("glass_capture") and pair["finished"] and not pair["reason"]
+                   and all(pair[k] == request.get(k) for k in ("capture_id", "thread_id", "setup_id")))
+        if current:
+            # Invalidate the previous results even if a replacement analysis fails.
+            self.revision += 1
+            pair["reference_version"] = self.revision
+            pair.pop("glass_xy", None)
+            pair.pop("drop_targets", None)
+            pair.pop("drop_offset", None)
+        try:
+            images = read_pair(request.get("frames"), IMAGE_SIZE, cv2, np)
+            if drops:
+                from slide_drops import detect_drops
+                result = detect_drops(images)
+            else:
+                result = detect_glass(images)
+        except cv2.error as error:
+            raise ValueError("Could not analyze the camera pair. Capture both Full HD frames again.") from error
+        result["capture_id"] = request.get("capture_id")
+        try:
+            offset = measured_raman_offset_xy()
+        except ValueError as error:
+            offset = None
+            result["calibration_error"] = str(error)
+        result["raman_spot_offset_xy_mm"] = offset
+        targets = {}
+        for drop in result.get("drops", []):
+            drop["raman_xy_mm"] = None
+            if drop["status"] == "matched" and offset is not None:
+                bed_xy = vector(drop["bed_xy_mm"], 2)
+                drop["raman_xy_mm"] = [value - delta for value, delta in zip(bed_xy, offset)]
+                targets[drop["id"]] = drop["raman_xy_mm"]
+        remaining = max(0., pair["started"] + GLASS_FRESH_SECONDS - time.monotonic()) if current else 0.
+        result["preview_remaining_seconds"] = remaining
+        if remaining > 0:
+            pair["glass_xy"] = vector(result["bed_xy_mm"], 2)
+            result["glass_target_available"] = offset is not None
+            if drops:
+                pair["drop_targets"] = targets
+                pair["drop_offset"] = offset
+                result["detection_revision"] = pair["reference_version"]
+        return result
+
     def move_command(self, request):
         pair = self.require_current(request)
         if not pair["finished"] or pair["reason"] or self.verified_setup != pair["setup"]:
@@ -246,6 +348,8 @@ class StereoSession:
         return f"move {point['x']:.3f} {point['y']:.3f} {travel_z}" + (f" {speed}" if speed else "")
 
     def respond(self, intent, request):
+        if intent in {"analyze glass frames", "analyze drops frames"}:
+            return self.analyze_slide(request, drops=intent == "analyze drops frames")
         if intent == "camera pose":
             return capture_pose()
         if intent == "invalidate camera setup":
@@ -258,6 +362,10 @@ class StereoSession:
         if intent == "begin capture":
             return self.begin(request)
         pair = self.require_current(request)
+        if pair.get("glass_capture"):
+            if intent == "finish capture":
+                return self.finish(request)
+            raise ValueError("Use the glass detection controls for this capture.")
         if "dry_run_id" in pair:
             if intent == "finish capture" and pair["dry_run_id"] == request.get("run_id"):
                 return self.finish(request)

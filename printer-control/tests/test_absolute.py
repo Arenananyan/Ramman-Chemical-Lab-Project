@@ -4,12 +4,13 @@ import io
 import math
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from printer_client import MockPrinter, PrinterError, mock_state, run_prepared
 from printer_policy import SafetyError, check_execution_state, plan_absolute
-from printer_watchdog import execute, validate_request
+from printer_watchdog import execute, handle, validate_request
 from simple_runner import run
 from test_simple import FakeAPI
 
@@ -163,7 +164,8 @@ class AbsolutePolicyTests(unittest.TestCase):
     def test_remote_schema_rejects_arbitrary_fields(self):
         request = {'action': 'absolute-preview', 'target': TARGET, 'speed_mm_s': 5}
         self.assertEqual(validate_request(request), 'absolute-preview')
-        for extra in ({'script': 'G28'}, {'steps': []}, {'z_speed_mm_s': 2}):
+        for extra in ({'script': 'G28'}, {'steps': []}, {'z_speed_mm_s': 2},
+                      {'clearance_path': 1}, {'clearance_path': 'false'}):
             with self.subTest(extra=extra), self.assertRaises(SafetyError):
                 validate_request(dict(request, **extra))
         with self.assertRaises(SafetyError):
@@ -250,6 +252,84 @@ class AbsoluteWatchdogTests(unittest.TestCase):
     def request(self):
         return {'action': 'absolute-move', 'target': TARGET, 'speed_mm_s': 5,
                 'expected_start': [100, 100, 5]}
+
+    def check_clearance_route(self, end, waypoints, moves):
+        def arrive(state):
+            for device, field in (('toolhead', 'position'), ('motion_report', 'live_position'),
+                                  ('gcode_move', 'position'), ('gcode_move', 'gcode_position')):
+                state[device][field][:3] = waypoints[len(api.calls) - 1]
+
+        api, transport = FakeAPI(arrive), Mock()
+        api.close = Mock()
+        with tempfile.TemporaryDirectory() as directory, patch('printer_watchdog.API', return_value=api), \
+                patch('printer_watchdog.query_objects', return_value={}), patch('printer_watchdog.emergency_stop') as stop:
+            lock_path = str(Path(directory) / 'lock')
+            transport.request.side_effect = lambda request: handle(request, lock_path=lock_path)
+            plan = transport.request({'action': 'absolute-preview', 'target': dict(zip('xyz', end)),
+                                      'speed_mm_s': 5, 'clearance_path': True})['plan']
+            self.assertEqual(api.calls, [])
+            self.assertEqual(plan['targets'], waypoints)
+            distance = math.hypot(end[0] - 100, end[1] - 100) + abs(end[2] - 5)
+            self.assertAlmostEqual(plan['nominal_seconds'], distance / 5)
+            expected_script = 'G90\n' + '\nM400\n'.join(moves) + '\nM400' if moves else ''
+            self.assertEqual(plan['script'], expected_script)
+
+            result = run_prepared(transport, [], 5, plan)
+            self.assertEqual(result['commands'], len(moves))
+            self.assertEqual(result['reported_position'], end)
+            self.assertEqual(api.calls, [('gcode/script', {'script': f'G90\n{move}\nM400'}) for move in moves])
+            stop.assert_not_called()
+
+    def test_clearance_preview_and_dispatch_both_cross_at_higher_endpoint_z(self):
+        horizontal = 'G1 X110.000 Y120.000 F300.000000'
+        self.check_clearance_route([110, 120, 15], [[100, 100, 15], [110, 120, 15]],
+                                   ['G1 Z15.000 F300.000000', horizontal])
+        self.check_clearance_route([110, 120, 1], [[110, 120, 5], [110, 120, 1]],
+                                   [horizontal, 'G1 Z1.000 F300.000000'])
+
+    def test_second_leg_starts_with_cached_corner_then_missing_or_invalid_z(self):
+        for transient_z, success in ((0, True), (201, False)):
+            with self.subTest(transient_z=transient_z):
+                corner = [50, 50, 200]
+                end = [50, 50, 10]
+                samples = iter([corner, [0, 0, transient_z], end])
+                def report(state):
+                    position = corner if len(api.calls) == 1 else next(samples)
+                    for obj, key in (('toolhead', 'position'), ('gcode_move', 'position'), ('gcode_move', 'gcode_position')):
+                        state[obj][key][:3] = corner if len(api.calls) == 1 else end
+                    state['motion_report']['live_position'][:3] = position
+                api = FakeAPI(report)
+                for obj, key in (('toolhead', 'position'), ('gcode_move', 'position'), ('gcode_move', 'gcode_position'),
+                                 ('motion_report', 'live_position')):
+                    api.state[obj][key][:3] = [100, 222, 200]
+                stop = Mock(return_value=True)
+                request = dict(self.request(), target=dict(zip('xyz', end)), clearance_path=True,
+                               expected_start=[100, 222, 200])
+                result = execute(api, {}, request, stop, 0)
+                self.assertEqual(result['ok'], success, result)
+                self.assertEqual(stop.call_count, int(not success))
+                if success:
+                    self.assertTrue(result['startup_zero_report_seen'])
+                else:
+                    self.assertIn('live Z=201.000000', result['error'])
+
+    def test_unverified_corner_blocks_descent(self):
+        api = FakeAPI(lambda state: state['motion_report']['live_position'].__setitem__(2, 4))
+        stop = Mock(return_value=True)
+        result = execute(api, {}, dict(self.request(), target=dict(TARGET, z=1), clearance_path=True), stop, 0)
+        self.assertFalse(result['ok'])
+        self.assertEqual(len(api.calls), 1)
+        self.assertNotIn('G1 Z', api.calls[0][1]['script'])
+        stop.assert_called_once()
+
+    def test_clearance_preview_and_dispatch_omit_empty_legs(self):
+        for end, moves in (([100, 100, 5], []),
+                           ([101, 100, 5], ['G1 X101.000 Y100.000 F300.000000']),
+                           ([100, 101, 5], ['G1 X100.000 Y101.000 F300.000000']),
+                           ([100, 100, 9], ['G1 Z9.000 F300.000000']),
+                           ([100, 100, 1], ['G1 Z1.000 F300.000000'])):
+            with self.subTest(end=end):
+                self.check_clearance_route(end, [end] if moves else [], moves)
 
     def test_changed_start_and_lost_homing_prevent_dispatch(self):
         for mutation in ('position', 'homing'):

@@ -4,8 +4,14 @@ import argparse
 from contextlib import suppress
 import errno
 import math
+import re
+import struct
 import sys
 import time
+
+PWM_FIRMWARE = "TIMED PWM"
+PWM_BANNER = b"P1 or P2 power seconds; 0 stops both"
+LEGACY_VERSIONS = (b"PUMP V1", b"PUMP V2", b"PUMP V3")
 
 class PumpError(Exception):
     """The Arduino did not confirm the expected command."""
@@ -27,6 +33,25 @@ def expect(port, *expected, timeout_hint=""):
     return value
 
 
+def identify_board(port):
+    """Identify a fresh serial connection using only non-actuating messages."""
+    # The supplied PWM sketch announces itself on reset. With DTR reset disabled
+    # there may be no banner, so also recognize its two distinctive error replies.
+    startup = port.read(port.in_waiting)
+    if PWM_BANNER not in startup.splitlines():
+        send(port, b"?")
+        reply = port.read_until(size=64)
+        if reply.endswith(b"\n") and reply.strip() in LEGACY_VERSIONS:
+            return reply.strip().decode("ascii")
+        # Terminate the '?' line. A different sketch's silence or single generic
+        # error is insufficient to enable PWM commands.
+        send(port, b"\n")
+        expect(port, b"Invalid power", timeout_hint="Check the Nano sketch and its 9600 baud serial connection.")
+        send(port, b"P!\n")
+        expect(port, b"Use P1 or P2")
+    return PWM_FIRMWARE
+
+
 def open_pump(device):
     try:
         import serial
@@ -42,7 +67,8 @@ def open_pump(device):
     try:
         # Opening the port can reset a Nano. Wait for the sketch to start.
         time.sleep(2.0)
-        port.reset_input_buffer()
+        port.pump_protocol = identify_board(port)
+        port.pwm_done = set()
     except BaseException:
         port.close()
         raise
@@ -50,15 +76,21 @@ def open_pump(device):
 
 
 def stop(port):
-    """Global OFF on all firmware versions, including both outputs on V3."""
+    """Stop every output on the connected sketch."""
+    if getattr(port, "pump_protocol", None) == PWM_FIRMWARE:
+        pwm_stop(port)
+        return
     send(port, b"S")
     if expect(port, b"Pump OFF", b"Pump DONE", b"Pump 2 DONE") != b"Pump OFF":
         expect(port, b"Pump OFF")
 
 
 def firmware(port):
+    known = getattr(port, "pump_protocol", None)
+    if isinstance(known, str):
+        return known
     send(port, b"?")
-    return expect(port, b"PUMP V1", b"PUMP V2", b"PUMP V3", timeout_hint=(
+    return expect(port, *LEGACY_VERSIONS, timeout_hint=(
         "Check that the selected Nano runs timed_pump.ino at 9600 baud. "
         "A sketch that accepts only 1 and 0 does not answer the ? firmware query."
     )).decode("ascii")
@@ -68,7 +100,7 @@ def channel_firmware(port, channel):
     if channel not in (1, 2):
         raise ValueError("Select pump 1 (D9) or pump 2 (D10).")
     version = firmware(port)
-    if channel == 2 and version != "PUMP V3":
+    if channel == 2 and version not in ("PUMP V3", PWM_FIRMWARE):
         raise PumpError(f"{version} controls D9 only. Pump 2 on D10 requires PUMP V3.")
     return version
 
@@ -80,7 +112,10 @@ def read_output_states(port):
 
 
 def output_status(port):
-    if firmware(port) != "PUMP V3":
+    version = firmware(port)
+    if version == PWM_FIRMWARE:
+        raise PumpError("The timed PWM sketch reports Accepted, Done and Stopped. It has no output-state query.")
+    if version != "PUMP V3":
         raise PumpError("Reading both output states requires PUMP V3.")
     return read_output_states(port)
 
@@ -88,7 +123,9 @@ def output_status(port):
 def stop_channel(port, channel):
     """Stop a selected output without interrupting a manual run on its sibling."""
     version = channel_firmware(port, channel)
-    if channel == 2:
+    if version == PWM_FIRMWARE:
+        pwm_stop(port, channel)
+    elif channel == 2:
         send(port, b"s")
         if expect(port, b"Pump 2 OFF", b"Pump 2 DONE") == b"Pump 2 DONE":
             expect(port, b"Pump 2 OFF")
@@ -103,7 +140,10 @@ def stop_channel(port, channel):
 
 
 def start_manual(port, channel=1):
-    if channel_firmware(port, channel) == "PUMP V1":
+    version = channel_firmware(port, channel)
+    if version == PWM_FIRMWARE:
+        raise PumpError("This PWM sketch requires a timed run. Select a power, direction and duration.")
+    if version == "PUMP V1":
         raise PumpError("Upload the updated timed_pump.ino to enable manual ON. Timed pulses work with this firmware.")
     if channel == 2 and read_output_states(port) != "D9 OFF D10 OFF":
         raise PumpError("End the current pump run before starting pump 2.")
@@ -132,9 +172,149 @@ def pulse_duration_ms(seconds):
     return round(seconds * 1000)
 
 
+def pwm_parameters(channel, power, seconds):
+    if isinstance(channel, str) and channel in ("1", "2"):
+        channel = int(channel)
+    if type(channel) is not int or channel not in (1, 2):
+        raise ValueError("Select pump 1 or pump 2.")
+    if isinstance(power, str) and re.fullmatch(r"[+-]?[0-9]{1,3}", power):
+        power = int(power)
+    if type(power) is not int or not 1 <= abs(power) <= 100:
+        raise ValueError("Use a whole-number power from 1 to 100 percent, negative for reverse.")
+    try:
+        seconds = float(seconds) if not isinstance(seconds, bool) else math.nan
+    except (OverflowError, TypeError, ValueError):
+        seconds = math.nan
+    if not .001 <= seconds < 4294967.296:
+        raise ValueError("PWM duration must be at least 0.001 seconds and fit the Arduino timer.")
+    ms = math.floor(seconds * 1000 + .5)
+    # On the Nano, strtod and double have single precision. At long durations
+    # nearby millisecond values can alias or round out of the uint32 range.
+    def float32(value):
+        return struct.unpack("=f", struct.pack("=f", value))[0]
+    board_ms = int(float32(float32(float32(ms / 1000) * 1000) + .5))
+    if board_ms != ms or not 1 <= ms <= 0xffffffff:
+        raise ValueError("The Nano cannot represent this duration in milliseconds. Choose a nearby whole-second duration.")
+    return channel, power, ms
+
+
+def pwm_ack(port, expected):
+    """Retain a sibling timer's asynchronous completion while awaiting a response."""
+    deadline = time.monotonic() + port.timeout
+    while True:
+        line = port.read_until(size=64)
+        reply = line.strip()
+        if line.endswith(b"\n"):
+            if reply == expected:
+                return True
+            if reply in (b"1 Done", b"2 Done"):
+                port.pwm_done.add(int(reply[:1]))
+                if time.monotonic() < deadline:
+                    continue
+                line = b""
+        if not line:
+            if expected.endswith(b" Done"):
+                return False
+            raise PumpError(f"No serial reply while waiting for {expected.decode('ascii')}.")
+        raise PumpError(f"Expected {expected!r}. Received {line!r}.")
+
+
+def pwm_stop(port, channel=None, *, resync=False):
+    """Stop one or both outputs. Never reuse a connection with an unconfirmed stop."""
+    command = b"0\n" if channel is None else f"P{channel} 0\n".encode("ascii")
+    try:
+        if not resync:
+            try:
+                send(port, command)
+                pwm_ack(port, b"Stopped")
+            except (OSError, PumpError):
+                resync = True
+        if resync:
+            resync_pwm_stop(port, command)
+    except (OSError, PumpError):
+        port.close()
+        raise
+    if channel is None:
+        port.pwm_done.clear()
+    else:
+        port.pwm_done.discard(channel)
+
+
+def resync_pwm_stop(port, command):
+    """Discard a possibly truncated frame and drain through the requested stop."""
+    # '!' poisons an incomplete frame; 'P!' returns a recognizable barrier.
+    # Replies before the barrier may include a late Accepted or Stopped.
+    send(port, b"!\nP!\n" + command)
+    deadline = time.monotonic() + port.timeout
+    barrier = False
+    while time.monotonic() < deadline:
+        line = port.read_until(size=64)
+        if not line:
+            break
+        if not line.endswith(b"\n"):
+            continue
+        reply = line.strip()
+        if reply == b"Use P1 or P2":
+            barrier = True
+        if barrier and reply == b"Stopped":
+            return
+        if reply in (b"1 Done", b"2 Done"):
+            port.pwm_done.add(int(reply[:1]))
+    raise PumpError("No synchronized Stopped reply after a failed serial command.")
+
+
+def start_pwm(port, channel, power, duration_ms):
+    if type(duration_ms) is not int or not 1 <= duration_ms <= 0xffffffff:
+        raise ValueError("PWM duration must be a positive integer number of milliseconds that fits the Arduino timer.")
+    channel, power, ms = pwm_parameters(channel, power, duration_ms / 1000)
+    if channel_firmware(port, channel) != PWM_FIRMWARE:
+        raise PumpError("Variable speed and reverse require timed_pwm_pump.ino.")
+    command = f"P{channel} {power} {ms // 1000}.{ms % 1000:03d}\n".encode("ascii")
+    try:
+        send(port, command)
+        pwm_ack(port, f"{channel} Accepted".encode("ascii"))
+        port.pwm_done.discard(channel)
+    except (OSError, PumpError, KeyboardInterrupt) as error:
+        try:
+            pwm_stop(port, channel, resync=True)
+        except (OSError, PumpError) as stop_error:
+            raise PumpError(f"{error} Recovery stop unconfirmed: {stop_error}") from error
+        raise
+
+
+def finish_pwm(port, channel):
+    """After the board deadline, require Done or explicitly stop the selected output."""
+    if channel_firmware(port, channel) != PWM_FIRMWARE:
+        raise PumpError("This operation requires timed_pwm_pump.ino.")
+    if channel in port.pwm_done:
+        port.pwm_done.discard(channel)
+        return True
+    if pwm_ack(port, f"{channel} Done".encode("ascii")):
+        return True
+    # Serial.availableForWrite() can cause the sketch to omit Done.
+    stop_channel(port, channel)
+    return False
+
+
 def pulse(port, seconds, *, before_pulse=None, channel=1):
     duration_ms = pulse_duration_ms(seconds)
-    channel_firmware(port, channel)
+    if channel_firmware(port, channel) == PWM_FIRMWARE:
+        if before_pulse is not None:
+            before_pulse()
+        start_pwm(port, channel, 100, duration_ms)
+        previous_timeout = port.timeout
+        try:
+            port.timeout = seconds + 1
+            done = finish_pwm(port, channel)
+        except (OSError, PumpError, KeyboardInterrupt):
+            with suppress(OSError, PumpError):
+                stop_channel(port, channel)
+            raise
+        finally:
+            port.timeout = previous_timeout
+        if not done:
+            raise PumpError("The timed PWM completion message was missing. The Nano acknowledged the stop.")
+        return True
     if channel == 2 and read_output_states(port) != "D9 OFF D10 OFF":
         raise PumpError("End the current pump run before starting pump 2.")
     if before_pulse is not None:
@@ -156,11 +336,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="Arduino serial device")
     parser.add_argument("--channel", choices=(1, 2), type=int,
-                        help="Select pump 1 (D9) or pump 2 (D10). With no channel, off stops both.")
+                        help="Select pump 1 or pump 2. With no channel, off stops both.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("off", help="Switch off the selected outputs and check the reply")
     commands.add_parser("firmware", help="Read the pump firmware version")
-    commands.add_parser("status", help="Read the commanded output state on D9 and D10")
+    commands.add_parser("status", help="Read the commanded output states on PUMP V3")
     pulse_parser = commands.add_parser("pulse", help="Run a supervised timed pulse")
     pulse_parser.add_argument("seconds", type=float)
     args = parser.parse_args()
@@ -172,7 +352,7 @@ def main():
             elif args.command == "status":
                 print(output_status(port))
             elif args.command == "pulse":
-                if args.channel != 2:
+                if args.channel != 2 and port.pump_protocol != PWM_FIRMWARE:
                     stop(port)
                 pulse(port, args.seconds, channel=args.channel or 1)
                 print("Timed pulse completed (Nano reports pump off)")

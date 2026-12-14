@@ -5,11 +5,11 @@ import time
 from uuid import uuid4
 
 from .experimenter import ROOT, vector
-from .printer_chat import describe_position, execute_move, printer_error_message, printer_query
+from .printer_chat import ActiveBedMesh, describe_position, execute_move, printer_error_message, printer_query
 from .pump_chat import pump as pump_driver
 from .stereo_chat import field_id
 from printer_policy import (
-    CLEAR_MESH_HINT, SafetyError, check_state, check_target, firmware_speed_limits, fixed_z_offset,
+    SafetyError, check_state, check_target, firmware_speed_limits, fixed_z_offset,
     mesh_active, number, plan_absolute, same_position, travel_limits,
 )
 
@@ -26,7 +26,7 @@ def read_stationary():
     state = printer_query({"action": "status"})["state"]
     try:
         if mesh_active(state.get("bed_mesh")):
-            raise SafetyError("Bed mesh is active. " + CLEAR_MESH_HINT)
+            raise ActiveBedMesh("Bed mesh compensation is active.")
         start, _ = check_state(state, stationary=True, required_axes="xyz", z_offset=fixed_z_offset(state))
         timestamp = number(state["toolhead"].get("print_time"), "Printer motion timestamp")
     except SafetyError as error:
@@ -102,17 +102,36 @@ def cylinder_channel(data):
     # Clients predating the selector could only request D9.
     channel = data.get("cylinder_pump_channel", 1)
     if type(channel) is not int or channel not in (1, 2):
-        raise ValueError("Select pump 1 (D9) or pump 2 (D10) for the cylinder run.")
+        raise ValueError("Select pump 1 or pump 2 for the cylinder run.")
     return channel
 
 
-def pump_label(channel):
-    return "Pump 1 (D9)" if channel == 1 else "Pump 2 (D10)"
+def cylinder_power(data):
+    power = data.get("cylinder_power_percent", 100)
+    if type(power) is not int or power == 0 or abs(power) > 100:
+        raise ValueError("Choose forward or reverse and a whole-number power from 1 to 100%.")
+    return power
+
+
+def pump_label(run):
+    power = cylinder_power(run)
+    direction = "forward" if power > 0 else "reverse"
+    return f"Pump {cylinder_channel(run)} ({direction}, {abs(power)}%)"
+
+
+def check_pump_support(pump, run):
+    channel = str(cylinder_channel(run))
+    if cylinder_power(run) != 100:
+        pump.respond(["pump", channel, "pwm", "firmware"])
+    elif channel == "2":
+        pump.respond(["pump", channel, "firmware"])
 
 
 def confirm_channel(request, run):
     if cylinder_channel(request) != cylinder_channel(run):
         raise ValueError("Confirm the same pump that was selected in the cylinder preview.")
+    if cylinder_power(request) != cylinder_power(run):
+        raise ValueError("The pump power or direction differs from the reviewed approach.")
 
 
 def prepare_route(stereo, request, *, with_pump=False):
@@ -134,8 +153,9 @@ def prepare_route(stereo, request, *, with_pump=False):
                expires=pair["started"] + FRESH_SECONDS)
     if with_pump:
         channel = cylinder_channel(request)
-        run.update(pump_enabled=True, pulse_seconds=seconds, cylinder_pump_channel=channel)
-        return run, [("Printer", f"Review the approach to absolute printer Z {z:g} mm for {pump_label(channel)}. "
+        run.update(pump_enabled=True, pulse_seconds=seconds, cylinder_pump_channel=channel,
+                   cylinder_power_percent=cylinder_power(request))
+        return run, [("Printer", f"Review the approach to absolute printer Z {z:g} mm for {pump_label(run)}. "
                                  f"The pump stays off pending approval of one {seconds:g}-second pulse at the target. "
                                  "Check the approach and return path. " + run["motion"])]
     return run, [("Printer", f"Dry run to absolute printer Z {z:g} mm with the pump off. Check nozzle and tubing "
@@ -218,9 +238,8 @@ def approve_route(stereo, pump, request, run):
             if not matching_capture(pair, run):
                 raise ValueError("The camera setup or detected cylinder changed. Capture again.")
         messages.append(confirm_off(pump))
-        if with_pump and cylinder_channel(run) == 2:
-            # Check the installed controller again before dispatching the first approach leg.
-            pump.respond(["pump", "2", "firmware"])
+        if with_pump:
+            check_pump_support(pump, run)
         state = checked_stationary(run)
         if time.monotonic() >= run["expires"]:
             raise ValueError("The preview expired before motion began. Start a fresh run.")
@@ -240,7 +259,7 @@ def approve_route(stereo, pump, request, run):
                                  "Inspect the setup and use Return without pulse to recheck OFF and position."))
                 return pending, messages
             messages.append(("Printer", f"Stationary at the confirmed Z with the pump off. Verify the outlet for "
-                             f"{pump_label(cylinder_channel(run))} is aligned with the open receiver before "
+                             f"{pump_label(run)} is aligned with the open receiver before "
                              "approving one pulse, or return without pumping."))
             return pending, messages
         messages.append(confirm_off(pump))
@@ -286,7 +305,9 @@ def finish_pump_run(stereo, pump, request, run, *, dispense):
     try:
         if dispense:
             channel = cylinder_channel(run)
-            pulse, _ = pump.respond(["pump", str(channel), "pulse", str(run["pulse_seconds"])],
+            power = cylinder_power(run)
+            action = ["pulse"] if power == 100 else ["run", str(power)]
+            pulse, _ = pump.respond(["pump", str(channel), *action, str(run["pulse_seconds"])],
                                     before_pulse=check_before_pulse)
             messages.append(("Pump", pulse))
         messages.append(confirm_off(pump))
@@ -294,7 +315,7 @@ def finish_pump_run(stereo, pump, request, run, *, dispense):
         if not dispense and same_position(current["capture_pose"], HOME):
             run["phase"] = "completed"
             messages.append(("Printer", f"Already stationary at {describe_position(HOME)} with "
-                             f"{pump_label(cylinder_channel(run))} off."))
+                             f"{pump_label(run)} off."))
             return run, messages
         require_same_pose(current, run["pose"])
     except (OSError, ValueError) as error:
@@ -314,7 +335,7 @@ def finish_pump_run(stereo, pump, request, run, *, dispense):
         messages.append(confirm_off(pump))
         run["phase"] = "completed"
         messages.append(("Printer", f"Returned to {describe_position(HOME)} with "
-                         f"{pump_label(cylinder_channel(run))} off."))
+                         f"{pump_label(run)} off."))
     except (OSError, ValueError) as error:
         messages.append(("Printer", f"Return stopped. Inspect the printer before further motion. {error}"))
     return run, messages

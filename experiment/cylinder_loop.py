@@ -29,7 +29,7 @@ def prepare_approach(stereo, request, pending):
     travel_z = math.ceil((point["z"] + TIP_GAP_MM) * 1000) / 1000
     command = stereo.move_command({**request, "text": f"move to point {number} {travel_z:.3f}"})
     check_pose(pair["before"])
-    run, preview = printer_response({**request, "text": command}, pending, point_move=True)
+    run, preview = printer_response({**request, "text": command}, pending)
     if run is None or run is pending:
         raise ValueError(preview)
     run.update(loop_stage="approach", capture_id=pair["capture_id"], setup_id=pair["setup_id"],
@@ -68,7 +68,7 @@ def advance_loop(stereo, pump, request, run):
             result, _ = pump.respond(["pump", "pulse", str(PULSE_SECONDS)])
             messages.append(("Pump", result))
             check_pose(run["pose"])
-            next_run, preview = printer_response({**request, "text": "move home"}, None, point_move=True)
+            next_run, preview = printer_response({**request, "text": "move home"}, None)
             if next_run is None:
                 raise ValueError(preview)
             next_run.update(loop_stage="home", capture_id=run["capture_id"], setup_id=run["setup_id"],

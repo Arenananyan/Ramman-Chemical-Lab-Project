@@ -187,7 +187,7 @@ def emergency_stop(path=SOCKET_PATH):
 
 
 def execute(api, objects, request, stop, poll_interval=POLL_INTERVAL):
-    """One queued script; monitoring uses the same local socket, without SSH gaps."""
+    """Keep the device lock and monitor each clearance waypoint on the same socket."""
     state, stamp = snapshot(api, objects)
     if 'expected_limits_mm' in request and request['expected_limits_mm'] != travel_limits(state):
         raise SafetyError('Firmware travel limits changed since preview; preview again')
@@ -202,6 +202,33 @@ def execute(api, objects, request, stop, poll_interval=POLL_INTERVAL):
     if not prepared['targets']:
         return {'ok': True, 'reported_position': prepared['start'], 'commands': 0,
                 'simulated': False, 'message': 'Already at target; no motion sent'}
+    if prepared.get('clearance_path') and len(prepared['targets']) == 2:
+        deadline = time.monotonic() + prepared['timeout']
+        start = prepared['start']
+        saw_zero = False
+        for i, (end, script) in enumerate(zip(prepared['targets'], prepared['leg_scripts'])):
+            leg = dict(prepared, start=start, end=end, targets=[end], script=script,
+                       moves_z=start[2] != end[2], z_range=sorted((start[2], end[2])))
+            result = monitor_script(api, objects, leg, state, stamp, stop, poll_interval, deadline, waypoint=True)
+            if not result['ok']:
+                return result
+            saw_zero |= result['startup_zero_report_seen']
+            if i == 0:
+                try:
+                    state, new_stamp = snapshot(api, objects)
+                    queued, _ = check_execution_state(state, leg, stationary=True)
+                    if new_stamp <= result['eventtime'] or not same_position(queued, end):
+                        raise SafetyError('The intermediate waypoint could not be verified')
+                    stamp = new_stamp
+                except Exception as exc:
+                    return {'ok': False, 'error': str(exc), 'command_may_have_executed': True,
+                            'stop_requested': True, 'stop_confirmed': stop()}
+            start = end
+        return dict(result, commands=2, startup_zero_report_seen=saw_zero)
+    return monitor_script(api, objects, prepared, state, stamp, stop, poll_interval)
+
+
+def monitor_script(api, objects, prepared, state, stamp, stop, poll_interval, deadline=None, waypoint=False):
     motion_limits = state.get('motion_limits')
     telemetry_objects = polling_objects(objects)
     samples = []
@@ -210,9 +237,15 @@ def execute(api, objects, request, stop, poll_interval=POLL_INTERVAL):
     attempted = False
     try:
         dispatched_at = time.monotonic()
-        deadline = dispatched_at + prepared['timeout']
+        if deadline is None:
+            deadline = dispatched_at + prepared['timeout']
+        elif dispatched_at >= deadline:
+            raise SafetyError('Sequence exceeded watchdog deadline before dispatch')
         startup_deadline = dispatched_at + STARTUP_ZERO_WINDOW
         startup_open = True
+        # motion_report caches the stationary endpoint for up to 250 ms. Seeing
+        # that sample after dispatch does not establish motion on the new leg.
+        at_cached_start = waypoint
         startup_zero_seen = False
         attempted = True
         move_id = api.send('gcode/script', {'script': prepared['script']})
@@ -240,12 +273,16 @@ def execute(api, objects, request, stop, poll_interval=POLL_INTERVAL):
             stamp = next_stamp
             if startup_open and observed_at >= startup_deadline:
                 raise SafetyError('No confirmed live position within the 0.5-second startup window')
-            allow_zero = startup_open and startup_zero_report(state)
+            allow_zero = (startup_open or (at_cached_start and observed_at < startup_deadline)) and startup_zero_report(state)
             if allow_zero:
+                startup_open = True
                 startup_zero_seen = True
             else:
                 startup_open = False
             queued, live = check_execution_state(state, prepared, allow_startup_zero=allow_zero)
+            if not allow_zero and (not same_position(live, prepared['start'])
+                                   or abs(state['motion_report']['live_velocity']) > REPORT_ROUNDOFF):
+                at_cached_start = False
             if move_id in api.replies:
                 api.result(move_id)  # M400 completed, or Klipper rejected the script.
                 completed_at = time.monotonic()
@@ -253,7 +290,7 @@ def execute(api, objects, request, stop, poll_interval=POLL_INTERVAL):
                 if (not allow_zero and same_position(queued, prepared['end']) and same_position(live, prepared['end'])
                         and state['motion_report']['live_velocity'] <= 0.001):
                     check_execution_state(state, prepared, stationary=True)
-                    return {'ok': True, 'reported_position': live, 'commands': len(prepared['targets']),
+                    return {'ok': True, 'reported_position': live, 'eventtime': stamp, 'commands': len(prepared['targets']),
                             'watchdog': 'active during execution', 'simulated': False,
                             'startup_zero_report_seen': startup_zero_seen}
                 if time.monotonic() - completed_at > 1.5:
@@ -432,7 +469,7 @@ def handle(request, path=SOCKET_PATH, lock_path=LOCK_PATH):
             return execute_home(api, objects, request, lambda: emergency_stop(path))
         if action in ('run', 'absolute-move', 'xy-start'):
             return execute(api, objects, request, lambda: emergency_stop(path))
-        state, _ = snapshot(api, objects)
+        state, stamp = snapshot(api, objects)
         if action == 'status':
             return {'ok': True, 'state': state, 'simulated': False}
         if action == 'home-preview':
@@ -447,22 +484,25 @@ def handle(request, path=SOCKET_PATH, lock_path=LOCK_PATH):
             return {'ok': True, 'plan': plan(state, request['steps'], request['speed_mm_s'],
                                             request.get('z_speed_mm_s', DEFAULT_Z_SPEED)), 'simulated': False}
         # Mesh management is explicit; coordinate mismatch is expected before clear.
-        check_state(state, z_offset=fixed_z_offset(state))
-        live = state['motion_report']
-        if live['live_velocity'] > 0.001 or not same_position(live['live_position'], state['toolhead']['position']):
-            raise SafetyError('Mesh changes require a stationary printer')
+        offset = fixed_z_offset(state)
+        start, _ = check_state(state, stationary=True, z_offset=offset, allow_mesh_z_correction=True)
         mesh_active(state.get('bed_mesh'))  # Require a valid report before changing it.
         script = 'BED_MESH_CLEAR' if action == 'mesh-clear' else 'BED_MESH_PROFILE LOAD=' + request['profile']
         try:
             api.call('gcode/script', {'script': script})
-            after, _ = snapshot(api, objects)
+            after, after_stamp = snapshot(api, objects)
+            if after_stamp <= stamp:
+                raise SafetyError('Status timestamp did not advance after changing mesh')
+            active = mesh_active(after.get('bed_mesh'))
+            if action == 'mesh-clear' and active:
+                raise SafetyError('Mesh still active after clear; inspect before retrying')
+            if action == 'mesh-load' and (not active or after['bed_mesh']['profile_name'] != request['profile']):
+                raise SafetyError('Unexpected loaded mesh; inspect before retrying')
+            end, _ = check_state(after, stationary=True, z_offset=offset, allow_mesh_z_correction=True)
+            if not same_position(start, end):
+                raise SafetyError('Toolhead position changed while changing mesh')
         except Exception as exc:
             return {'ok': False, 'error': str(exc), 'command_may_have_executed': True}
-        active = mesh_active(after.get('bed_mesh'))
-        if action == 'mesh-clear' and active:
-            raise SafetyError('Mesh still active after clear; inspect before retrying')
-        if action == 'mesh-load' and (not active or after['bed_mesh']['profile_name'] != request['profile']):
-            raise SafetyError('Unexpected loaded mesh; inspect before retrying')
         return {'ok': True, 'bed_mesh': after['bed_mesh'], 'simulated': False}
     finally:
         if api is not None:

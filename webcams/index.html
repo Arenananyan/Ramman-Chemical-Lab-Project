@@ -6,16 +6,18 @@
   <meta name="theme-color" content="#fdfefd">
   <title>Lab Agents · PhotonicsAI</title>
   <link rel="icon" href="assets/photonicsai-logo.png">
-  <link rel="stylesheet" href="style.css?v=cylinder-pump-selection">
+  <link rel="stylesheet" href="style.css?v=slide-desk">
   <script>
     try { document.documentElement.dataset.theme = localStorage.getItem("labTheme") === "dark" ? "dark" : "light"; } catch {}
   </script>
-  <link rel="stylesheet" href="stereo.css?v=bed-dry-run">
+  <link rel="stylesheet" href="stereo.css?v=slide-desk">
   <script src="app.js?v=chat-v2" defer></script>
   <script src="chat-history.js" defer></script>
-  <script src="stereo.js?v=bed-dry-run" defer></script>
-  <script src="dry-run.js?v=cylinder-pump-selection" defer></script>
-  <script src="experiment.js?v=cylinder-pump-selection" defer></script>
+  <script src="stereo.js?v=slide-desk" defer></script>
+  <script src="drop-workspace.js" defer></script>
+  <script src="slide-assistant.js" defer></script>
+  <script src="dry-run.js?v=mesh-preview" defer></script>
+  <script src="experiment.js?v=slide-desk" defer></script>
 </head>
 <body>
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -76,19 +78,38 @@
           <summary data-label="Pump controls">Pump controls</summary>
           <label for="pump-channel" data-label="Pump output">Pump output</label>
           <select id="pump-channel">
-            <option value="1" data-label="Pump 1 · D9">Pump 1 · D9</option>
-            <option value="2" data-label="Pump 2 · D10">Pump 2 · D10</option>
+            <option value="1" data-label="Pump 1">Pump 1</option>
+            <option value="2" data-label="Pump 2">Pump 2</option>
           </select>
-          <div class="actions">
-            <button class="button secondary" type="button" id="manual-pump-on" data-label="Manual on">Manual on</button>
-            <button class="button secondary" type="button" id="manual-pump-off" data-label="Off">Off</button>
-          </div>
-          <label for="manual-pulse-seconds" data-label="Pulse duration (seconds)">Pulse duration (seconds)</label>
-          <input type="number" id="manual-pulse-seconds" min="0.1" max="2" step="0.001" value="0.5" required>
-          <div class="actions">
-            <button class="button secondary" type="button" id="manual-pulse-preview" data-label="Preview pulse">Preview pulse</button>
-            <button class="text-button" type="button" data-command="pump status" data-label="Read outputs">Read outputs</button>
-          </div>
+          <form id="pwm-run-form">
+            <label for="pwm-direction" data-label="Direction">Direction</label>
+            <select id="pwm-direction">
+              <option value="forward" data-label="Forward">Forward</option>
+              <option value="reverse" data-label="Reverse">Reverse</option>
+            </select>
+            <div class="pump-settings">
+              <label><span data-label="Power (%)">Power (%)</span>
+                <input type="number" id="pwm-power" min="1" max="100" step="1" value="50" required>
+              </label>
+              <label><span data-label="Duration (seconds)">Duration (seconds)</span>
+                <input type="number" id="pwm-seconds" min="0.001" max="4294967.295" step="0.001" value="0.5" required>
+              </label>
+            </div>
+            <div class="actions">
+              <button type="submit" class="button primary" id="pwm-preview" data-label="Preview run">Preview run</button>
+              <button type="button" class="button secondary" id="manual-pump-off" data-label="Stop selected pump">Stop selected pump</button>
+            </div>
+          </form>
+          <details id="legacy-pump-controls">
+            <summary data-label="Fixed-power controls">Fixed-power controls</summary>
+            <label for="manual-pulse-seconds" data-label="Pulse duration (seconds)">Pulse duration (seconds)</label>
+            <input type="number" id="manual-pulse-seconds" min="0.1" max="2" step="0.001" value="0.5" required>
+            <div class="actions">
+              <button class="button secondary" type="button" id="manual-pulse-preview" data-label="Preview pulse">Preview pulse</button>
+              <button class="button secondary" type="button" id="manual-pump-on" data-label="Manual on">Manual on</button>
+              <button class="text-button" type="button" data-command="pump status" data-label="Read outputs">Read outputs</button>
+            </div>
+          </details>
         </details>
         <div id="simulation-controls">
           <label for="simulation-layout" data-label="Vessel layout">Vessel layout</label>
@@ -143,6 +164,7 @@
         <p class="overline" data-label="PHOTONICSAI LAB · YEREVAN STATE UNIVERSITY">PHOTONICSAI LAB · YEREVAN STATE UNIVERSITY</p>
         <h1 id="hero-title"><span data-label="Find the">Find the</span> <em data-label="shorter vessel.">shorter vessel.</em></h1>
         <p class="hero-description" data-label="Measure two vessels and approve a single simulated water pulse.">Measure two vessels and approve a single simulated water pulse.</p>
+        <button id="inspect-slide" class="button secondary" type="button" data-label="Inspect a glass slide" hidden>Inspect a glass slide</button>
         <div id="simulated-starters" class="starter-grid">
           <button id="start-demo" class="starter" type="button" data-start-layout="short-left">
             <svg class="starter-icon" aria-hidden="true"><use href="#i-scan"></use></svg>
@@ -161,18 +183,6 @@
           </button>
         </div>
         <p class="hero-note"><span class="tiny-dot"></span><span data-label="Scientist, manager and experimenter">Scientist, manager and experimenter</span></p>
-      </section>
-
-      <section id="printer-controls" class="live-controls card" aria-labelledby="printer-controls-title" hidden>
-        <h2 id="printer-controls-title" class="card-heading" data-label="Printer control">Printer control</h2>
-        <div class="card-body">
-          <p data-label="Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed.">Enter move X Y Z [SPEED] to review a path. Use mm for position and mm/s for speed.</p>
-          <button class="button primary" type="button" data-command="start cylinder dry run" data-label="Cylinder dry run · pump off">Cylinder dry run · pump off</button>
-          <button class="button secondary" type="button" data-command="start cylinder pump run" data-label="Cylinder run · pump pulse">Cylinder run · pump pulse</button>
-          <button class="button secondary" type="button" data-command="run cylinder loop" data-label="Original-bed cylinder loop · Pump 1 (D9)">Original-bed cylinder loop · Pump 1 (D9)</button>
-          <button class="button secondary" type="button" data-command="status" data-label="Check status">Check status</button>
-          <button class="button secondary" type="button" data-command="pump firmware" data-label="Read pump firmware">Read pump firmware</button>
-        </div>
       </section>
 
       <section id="live-controls" class="live-controls card" aria-labelledby="live-controls-title" hidden>
@@ -218,13 +228,37 @@
         </div>
       </details>
 
+      <div id="slide-layout">
+        <section id="slide-workspace" hidden></section>
+        <div class="slide-chat-column">
+          <header id="slide-chat-header" hidden><h2 data-label="Photonics assistant">Photonics assistant</h2><small id="pump-connection"></small><button type="button" id="printer-connection" class="text-button"></button></header>
       <section id="conversation" class="conversation" aria-label="Experiment conversation" hidden>
         <div id="chat-log" role="log" aria-label="Conversation"></div>
       </section>
+      <section id="printer-controls" class="live-controls card" aria-labelledby="printer-controls-title" hidden>
+        <h2 id="printer-controls-title" class="card-heading" data-label="Other printer tools">Other printer tools</h2>
+        <div class="card-body">
+          <button class="button primary" type="button" data-command="start cylinder dry run" data-label="Cylinder dry run · pump off">Cylinder dry run · pump off</button>
+          <button class="button secondary" type="button" data-command="start cylinder pump run" data-label="Cylinder run · pump pulse">Cylinder run · pump pulse</button>
+          <button class="button secondary" type="button" data-command="run cylinder loop" data-label="Original-bed cylinder loop · Pump 1">Original-bed cylinder loop · Pump 1</button>
+          <button class="button secondary" type="button" data-command="status" data-label="Check status">Check status</button>
+          <button class="button secondary" type="button" data-command="pump firmware" data-label="Read pump firmware">Read pump firmware</button>
+        </div>
+      </section>
+
+        </div>
+      </div>
     </main>
 
     <div class="composer-dock">
       <div class="composer-stack">
+        <div id="slide-actions" hidden>
+          <button type="button" data-slide-command="capture pair"><svg aria-hidden="true"><use href="#i-scan"></use></svg><span data-label="Capture pair">Capture pair</span></button>
+          <button type="button" data-slide-command="detect glass"><svg aria-hidden="true"><use href="#i-eye"></use></svg><span data-label="Detect glass">Detect glass</span></button>
+          <button type="button" data-slide-command="detect drops"><svg aria-hidden="true"><use href="#i-optic"></use></svg><span data-label="Detect drops">Detect drops</span></button>
+          <button type="button" data-slide-command="show raman coordinates"><svg aria-hidden="true"><use href="#i-eye"></use></svg><span data-label="Show Raman coordinates">Show Raman coordinates</span></button>
+          <button type="button" data-slide-command="preview approach"><svg aria-hidden="true"><use href="#i-arrow"></use></svg><span data-label="Preview approach">Preview approach</span></button>
+        </div>
         <form id="chat-form" class="composer">
           <label class="sr-only" for="chat-input" data-label="Message the coordinator">Message the coordinator</label>
           <input id="chat-input" name="message" placeholder="Ask your lab to do something…" maxlength="2000" autocomplete="off" required>

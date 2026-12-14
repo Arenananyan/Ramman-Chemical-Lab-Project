@@ -29,22 +29,26 @@ function rememberDryResult(thread, turn, result, captureId) {
   if (off) { ++pumpEpoch; pumpDisplay(null, off.text); }
   thread.runId = result.run_id;
   thread.phase = result.phase;
+  thread.meshClearRequired = result.phase === "awaiting" && result.mesh_clear_required === true;
   thread.loopStage = thread.loopCaptureId = null;
   thread.approvalTurnId = result.phase === "awaiting" ? turn.id : null;
   const selected = thread.dry?.pumpChannel;
   // Older desks only support pump 1 and omit the channel in their replies.
   const channel = result.cylinder_pump_channel === undefined ? 1 : result.cylinder_pump_channel;
+  const power = result.cylinder_power_percent === undefined ? 100 : result.cylinder_power_percent;
   const reviewingPump = ["review", "at_target"].includes(result.dry_stage)
     && (result.pump_enabled === true || thread.dry?.pumpEnabled === true);
   const pumpMismatch = reviewingPump && (result.pump_enabled !== true || ![1, 2].includes(channel)
-    || (selected != null && selected !== channel));
-  thread.dry = thread.approvalTurnId ? {
+    || (selected != null && selected !== channel)
+    || !Number.isInteger(power) || power === 0 || Math.abs(power) > 100
+    || (thread.dry?.pumpPower != null && power !== thread.dry.pumpPower));
+  thread.dry = thread.approvalTurnId && !thread.meshClearRequired ? {
     stage: result.dry_stage, captureId, motion: result.motion,
     xy: result.cap_xy, heightAbovePaper: result.cap_height_above_paper_mm, targetZ: result.target_z,
     apexHeight: matchedDryApex(result.apex_mark)?.height_above_paper_mm,
     minZ: result.z_min_exclusive, maxZ: result.z_max_exclusive,
     pumpEnabled: result.pump_enabled === true || reviewingPump, pulseSeconds: result.pulse_seconds,
-    pumpChannel: pumpMismatch ? selected : channel, pumpMismatch,
+    pumpChannel: pumpMismatch ? selected : channel, pumpPower: pumpMismatch ? thread.dry?.pumpPower : power, pumpMismatch,
     pulseUnavailable: result.pulse_unavailable === true
   } : null;
   saveThread(thread);
@@ -128,13 +132,13 @@ function pumpTargetDecision(thread, body, actions) {
   check.disabled = busy;
   const label = node("label", "check-label");
   label.append(check, node("span", "", translate(dry.pumpChannel === 2
-    ? "I see the outlet of pump 2 (D10) aligned with an open receiver or catch cup."
-    : "I see the outlet of pump 1 (D9) aligned with an open receiver or catch cup.")));
+    ? "I verified pump 2 will discharge into an open receiver or catch cup in the selected direction."
+    : "I verified pump 1 will discharge into an open receiver or catch cup in the selected direction.")));
   const pulse = control("Pulse once and return home", () => {
     if (check.checked && !isSending(thread)) {
       sendExperiment("approve cylinder pulse", "Pulse once and return home", null,
         {target_z: dry.targetZ, pulse_seconds: dry.pulseSeconds,
-          cylinder_pump_channel: dry.pumpChannel ?? 1, receiver_confirmed: true});
+          cylinder_pump_channel: dry.pumpChannel ?? 1, cylinder_power_percent: dry.pumpPower ?? 100, receiver_confirmed: true});
     }
   }, "button primary");
   pulse.disabled = true;
@@ -183,8 +187,10 @@ function dryApprovalCard(thread) {
     ` · X ${dry.xy[0].toFixed(2)}, Y ${dry.xy[1].toFixed(2)} mm`));
   if (dry.pumpMismatch) body.append(node("p", "response-error", translate("The controller could not confirm the selected pump.")));
   if (dry.pumpEnabled && !dry.pumpMismatch && Number.isFinite(dry.pulseSeconds) && Number.isFinite(dry.targetZ)) {
-    const pumpLabel = translate(dry.pumpChannel === 2 ? "Pump 2 · D10" : "Pump 1 · D9");
-    body.append(node("strong", "", `${pumpLabel} · Z ${dry.targetZ} mm · ` + translate("Planned pulse") + ` ${dry.pulseSeconds} s`));
+    const power = dry.pumpPower ?? 100;
+    const direction = translate(power > 0 ? "Forward" : "Reverse");
+    body.append(node("strong", "", `${pumpName(dry.pumpChannel ?? 1)} · ${direction} ${Math.abs(power)}% · Z ${dry.targetZ} mm · ` +
+      translate("Planned pulse") + ` ${dry.pulseSeconds} s`));
     if (dry.stage === "review") body.append(node("p", "", translate("The pump waits for a separate approval at the target.")));
   }
   if (dry.stage === "target" || dry.stage === "review") {
@@ -218,15 +224,29 @@ function dryApprovalCard(thread) {
     form.append(label, hint);
     const channel = node("select");
     const pulse = node("input");
+    const direction = node("select");
+    const power = node("input");
     if (dry.pumpEnabled) {
       const channelLabel = node("label", "", translate("Cylinder pump"));
-      channel.add(new Option(translate("Pump 1 · D9"), "1"));
-      channel.add(new Option(translate("Pump 2 · D10"), "2"));
+      channel.add(new Option(pumpName(1), "1"));
+      channel.add(new Option(pumpName(2), "2"));
       channel.value = String(dry.pumpChannel ?? 1);
       channel.disabled = busy;
       channel.onchange = () => { dry.pumpChannel = Number(channel.value); saveThread(thread); };
       channelLabel.append(channel);
       form.append(channelLabel);
+      const directionLabel = node("label", "", translate("Direction"));
+      direction.setAttribute("aria-label", translate("Direction"));
+      direction.add(new Option(translate("Forward"), "1"));
+      direction.add(new Option(translate("Reverse"), "-1"));
+      direction.value = (dry.pumpPower ?? 100) < 0 ? "-1" : "1";
+      direction.disabled = busy;
+      directionLabel.append(direction);
+      const powerLabel = node("label", "", translate("Power (%)"));
+      power.type = "number"; power.min = "1"; power.max = "100"; power.step = "1";
+      power.required = true; power.disabled = busy; power.value = String(Math.abs(dry.pumpPower ?? 100));
+      powerLabel.append(power);
+      form.append(directionLabel, powerLabel);
       pulse.type = "number"; pulse.step = "0.001"; pulse.min = "0.1"; pulse.max = "2";
       pulse.inputMode = "decimal"; pulse.required = true; pulse.autocomplete = "off"; pulse.disabled = busy;
       const pulseLabel = node("label", "", translate("Pump pulse duration (seconds)") + " · 0.1–2");
@@ -239,7 +259,7 @@ function dryApprovalCard(thread) {
     form.oninput = () => {
       preview.disabled = busy || !input.validity.valid || !Number.isFinite(input.valueAsNumber)
         || !(input.valueAsNumber > dry.minZ && input.valueAsNumber < dry.maxZ)
-        || (dry.pumpEnabled && (!pulse.validity.valid || !Number.isFinite(pulse.valueAsNumber)));
+        || (dry.pumpEnabled && (!pulse.validity.valid || !Number.isFinite(pulse.valueAsNumber) || !power.validity.valid));
     };
     form.onsubmit = event => {
       event.preventDefault();
@@ -249,6 +269,8 @@ function dryApprovalCard(thread) {
           values.pulse_seconds = pulse.valueAsNumber;
           dry.pumpChannel = Number(channel.value);
           values.cylinder_pump_channel = dry.pumpChannel;
+          dry.pumpPower = Number(direction.value) * power.valueAsNumber;
+          values.cylinder_power_percent = dry.pumpPower;
         }
         sendExperiment("preview dry run", previewLabel, null, values);
       }
@@ -275,6 +297,7 @@ function dryApprovalCard(thread) {
       if (final && dry.pumpEnabled) {
         evidence.pulse_seconds = dry.pulseSeconds;
         evidence.cylinder_pump_channel = dry.pumpChannel ?? 1;
+        evidence.cylinder_power_percent = dry.pumpPower ?? 100;
       }
       sendExperiment(final ? "approve dry run" : "approve dry preparation", caption, null, evidence);
     }, "button primary");

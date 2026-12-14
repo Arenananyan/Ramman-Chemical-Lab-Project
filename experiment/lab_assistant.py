@@ -2,6 +2,7 @@
 import re
 
 from .printer_chat import MOVE_COMMAND
+from .slide_assistant import COLORS, DROP_ACTIONS, slide_context
 
 
 class ChatFailure(ValueError):
@@ -26,19 +27,24 @@ On the replacement bed, the Cylinder dry run · pump off control uses the A/B/C/
 and reports the black dome mark's height above the paper when both cameras match it. The operator
 enters an absolute printer Z, previews and approves the lift, approach, descent and return home.
 For that approach with a timed pulse, direct the operator to Cylinder run · pump pulse in Printer control.
-After capture, the operator chooses Cylinder pump (Pump 1 on D9 or Pump 2 on D10), absolute Z,
-and pulse duration from 0.1 to 2 seconds. The preview names the selected pump. The head parks
+After capture, the operator chooses pump 1 or 2, absolute Z,
+and pulse duration from 0.1 to 2 seconds. Timed PWM also supports power and direction.
+The preview shows the chosen settings. The head parks
 with both pumps off. At the target the operator checks that the selected pump's outlet is over an open receiver
 or secured in a catch cup, then approves the displayed pulse or selects Return without pulse.
 After the board acknowledges OFF, the head lifts and returns home. The camera tracks the cylinder;
 the operator verifies the dispensing outlet independently. Chat history cannot approve a pulse.
-The original-bed cylinder loop uses pump 1 (D9). Pump 2 (D10) requires PUMP V3.
-Pump status reads both V3 outputs. Pump off stops every output. For one pump use pump N on,
+The original-bed cylinder loop uses pump 1. Timed PWM and legacy V3 support pump 2 with different pin assignments.
+For the timed_pwm_pump sketch, open Pump controls, choose a channel, direction, power percentage
+and duration, and preview the run. For example pump 2 run -40 1.5 previews pump 2 in reverse at
+40% for 1.5 seconds. The operator submits approve pump 2 run after reviewing. This sketch has no output-state query.
+Pump status reads both legacy V3 outputs. Pump off stops every output. Legacy controls include pump N on,
 pump N off, or pump N pulse SECONDS (0.1–2) with N=1 or 2. A numbered pulse requires
 approve pump N pulse in the same chat. The unnumbered legacy pump on (V2/V3) and pump pulse
 SECONDS operate pump 1. The operator submits pump commands explicitly. Simulation and Live hardware have
 a start demo command and a separate position check. Approve pulse explicitly confirms the pulse."""
-CLIENT_ACTIONS = {"connect cameras", "capture pair", "detect object", "measure point"}
+CLIENT_ACTIONS = {"connect cameras", "capture pair", "detect object", "detect glass", "measure point"}
+CLIENT_ACTIONS.update({"detect drops", *DROP_ACTIONS})
 READ_ACTIONS = {"status", *CLIENT_ACTIONS}
 DETECT = {
     "detect object", "detect the object", "find object", "find the object", "identify the object",
@@ -65,6 +71,8 @@ def natural_route(text, selected):
     phrase = PREFIX.sub("", " ".join(text.casefold().replace("’", "'").replace("՞", "").split())
                         .rstrip("?!.։").strip()).strip()
     armenian = bool(re.search("[Ա-և]", text))
+    if re.fullmatch(r"(detect|find|locate) (the |a )?(glass( slide)?|microscope slide)", phrase) or phrase == "գտիր ապակին":
+        return "detect glass", None
     if phrase in DETECT:
         return "detect object", None
     if phrase in POSITION:
@@ -91,8 +99,8 @@ def natural_route(text, selected):
         return "move home", None
     if phrase in {"turn on the pump", "activate the pump", "start the pump", "turn the pump on",
                    "միացրու պոմպը"}:
-        return None, ("Պոմպը ձեռքով միացնելու համար ուղարկիր `pump on`։" if armenian else
-                      "To start the pump manually, submit `pump on`. For a timed pulse, submit `pump pulse SECONDS`.")
+        return None, ("Բացիր «Պոմպերի կառավարում» բաժինը։ Ընտրիր պոմպը, ուղղությունը, հզորությունն ու տևողությունը, ապա նախադիտիր գործարկումը։"
+                      if armenian else "Open Pump controls. Choose the pump, direction, power and duration, then preview the run.")
     if phrase in {"move", "move it", "move there", "move the printer", "move the head", "տեղափոխիր"}:
         return None, ("Ի՞նչ X, Y և Z դիրք ես ուզում՝ միլիմետրերով։" if armenian else
                       "What X, Y and Z in millimeters should I use for the move preview?")
@@ -109,15 +117,35 @@ def recent_turns(history):
 
 
 def answer_question(model, text, request, *, allow_reads=False):
-    actions = ["answer", *sorted(READ_ACTIONS)] if allow_reads else ["answer"]
+    slide = slide_context(request) if allow_reads else None
+    supported = READ_ACTIONS if slide is not None else READ_ACTIONS - DROP_ACTIONS
+    actions = ["answer", *sorted(supported)] if allow_reads else ["answer"]
     context = {"mode": request.get("mode"), "history": recent_turns(request.get("history")),
                "has_selection": request.get("has_selection") is True, "message": text}
+    prompt = PROMPT
+    fields = {"action": {"type": "string", "enum": actions}, "message": {"type": "string"}}
+    if slide is not None:
+        context["slide"] = slide
+        prompt += """
+For slide requests choose detect glass, detect drops, select drop, show raman coordinates or preview approach.
+Preview approach only requests a local path preview. No movement is approved by this action.
+Use show raman coordinates for any question about where the head would go. Use preview approach only
+when the operator asks to position or preview. For a reply to a pending drop choice use choose drop.
+Extract the expressly named color or drop number in drop_selector. An empty selector means use
+the existing selection or ask the operator. Never guess a drop or invent coordinates, measurements,
+focus, clearance or approval. The application resolves references and presents numbered choices.
+Use answer for unrelated or ambiguous operations and for a request with additional unsupported
+parameters or actions. Do not discard a requested Z, pump, dispensing or motion constraint."""
+        fields["drop_selector"] = {"type": "string"}
     try:
-        decision = model.decide(PROMPT, context, {
-            "action": {"type": "string", "enum": actions}, "message": {"type": "string"},
-        }, message_limit=1800)
+        decision = model.decide(prompt, context, fields, message_limit=1800)
     except (OSError, ValueError) as error:
         raise ChatFailure(str(error)) from error
     if decision["action"] not in actions:
         raise ChatFailure("Codex returned an unsupported action. Please retry the question.")
+    if decision["action"] in DROP_ACTIONS:
+        selector = decision.get("drop_selector", "")
+        if not isinstance(selector, str) or (selector not in COLORS | {""} and not re.fullmatch(r"[1-9][0-9]{0,2}", selector)):
+            raise ChatFailure("Unknown drop selector. Choose a numbered drop or a color.")
+        return decision["action"], selector
     return decision["action"], decision["message"]

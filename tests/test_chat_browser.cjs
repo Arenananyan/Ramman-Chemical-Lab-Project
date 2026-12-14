@@ -4,6 +4,60 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 
+test("mesh clearance resumes the originating preview and requires a separate move approval", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const calls = [];
+    const confirm = "clear mesh and retry preview";
+    await page.route("**/experiment/**", async route => {
+      if (route.request().method() === "GET") return route.fulfill({json: {printer_available: true}});
+      const data = route.request().postDataJSON();
+      calls.push(data);
+      const response = {run_id: data.run_id, phase: "awaiting", messages: [{role: "Printer", text: data.text}]};
+      if (data.text === "move home" || data.text === "start cylinder dry run") {
+        Object.assign(response, {run_id: "mesh-" + calls.length, mesh_clear_required: true});
+      } else if (data.text === "cancel") response.phase = "cancelled";
+      else if (data.text === confirm && data.run_id === "mesh-1") response.run_id = "home-preview";
+      else if (data.text === confirm) Object.assign(response, {run_id: "dry-preview", dry_stage: "prepare"});
+      else throw Error("Unexpected command: " + data.text);
+      await route.fulfill({json: response});
+    });
+    await page.goto(process.env.LAB_TEST_URL || "http://localhost:8769");
+    await page.waitForFunction(() => !document.querySelector('option[value="printer"]').disabled);
+    await page.locator("#experiment-mode").selectOption("printer");
+    const send = async text => {
+      await page.locator("#chat-input").fill(text);
+      await page.locator("#chat-input").press("Enter");
+    };
+    const clear = page.getByRole("button", {name: "Clear mesh and retry preview", exact: true});
+    const approve = page.getByRole("button", {name: "Approve move", exact: true});
+    await send("move home");
+    await clear.waitFor();
+    await page.reload();
+    await clear.waitFor();
+    assert.equal(await approve.count(), 0);
+    await clear.click();
+    await approve.waitFor();
+    assert.equal(await clear.count(), 0);
+    assert.equal(calls[1].run_id, "mesh-1");
+    assert.equal(calls[1].thread_id, calls[0].thread_id);
+    await page.getByRole("button", {name: "Cancel", exact: true}).click();
+    await approve.waitFor({state: "detached"});
+    await send("start cylinder dry run");
+    await clear.waitFor();
+    await page.getByRole("button", {name: "Cancel", exact: true}).click();
+    await clear.waitFor({state: "detached"});
+    assert.equal(calls[4].run_id, "mesh-4");
+    await send("start cylinder dry run");
+    await clear.click();
+    await page.getByRole("button", {name: "Move to camera position"}).waitFor();
+    assert.equal(calls[6].run_id, "mesh-6");
+    assert.deepEqual(calls.map(c => c.text), ["move home", confirm, "cancel", "start cylinder dry run",
+      "cancel", "start cylinder dry run", confirm]);
+  } finally { await browser.close(); }
+});
+
 test("browser keeps pending replies, previews, chat retries and independent pump OFF scoped", async () => {
   const browser = await chromium.launch();
   try {
@@ -99,7 +153,9 @@ test("cylinder loop binds each approval to its stage, chat and measured capture"
       const data = route.request().postDataJSON();
       calls.push(data);
       let stage, summary;
-      if (["run cylinder loop", "move to it"].includes(data.text)) [stage, summary] = ["approach", "Review the approach."];
+      if (data.text === "run cylinder loop") return route.fulfill({json: {run_id: "mesh", phase: "awaiting",
+        mesh_clear_required: true, messages: [{role: "Printer", text: "Bed mesh is active."}]}});
+      if (["clear mesh and retry preview", "move to it"].includes(data.text)) [stage, summary] = ["approach", "Review the approach."];
       else if (data.text === "approve move" && data.run_id === "approach") [stage, summary] = ["pulse", "At the cylinder. Review the pulse."];
       else if (data.text === "approve loop pulse") [stage, summary] = ["home", "Pump OFF confirmed. Review home."];
       else if (data.text === "approve move" && data.run_id === "home") summary = "Arrived home.";
@@ -129,8 +185,10 @@ test("cylinder loop binds each approval to its stage, chat and measured capture"
     await page.getByText("Detect the cylinder in a fresh pair to measure its printer XYZ.").waitFor();
     assert.equal(calls.length, 0);
     await page.locator("#new-chat").click();
-    await page.getByRole("button", {name: "Run cylinder loop"}).click();
+    const loopLabel = "Original-bed cylinder loop · Pump 1";
+    await page.getByRole("button", {name: loopLabel}).click();
     const card = page.locator("#position-check");
+    await card.getByRole("button", {name: "Clear mesh and retry preview"}).click();
     await card.getByText("Review approach to cylinder").waitFor();
     const approve = card.locator("#approve-position");
     await page.locator("#language-toggle").click();
@@ -139,7 +197,7 @@ test("cylinder loop binds each approval to its stage, chat and measured capture"
     await card.getByRole("checkbox").check();
     await page.locator("#new-chat").click();
     assert.equal(await card.count(), 0);
-    await page.locator(".history-item", {hasText: "Run cylinder loop"}).click();
+    await page.locator(".history-item", {hasText: loopLabel}).click();
     assert.ok(await approve.isDisabled());
     await card.getByRole("checkbox").check();
     await approve.click();
@@ -153,7 +211,8 @@ test("cylinder loop binds each approval to its stage, chat and measured capture"
     await approve.click();
     await page.getByText("Arrived home.", {exact: true}).waitFor();
     assert.deepEqual(calls.map(c => [c.text,c.run_id,c.outlet_at_nozzle_tip,c.open_receiver_aligned]), [
-      ["run cylinder loop",null,undefined,undefined], ["approve move","approach",true,undefined],
+      ["run cylinder loop",null,undefined,undefined], ["clear mesh and retry preview","mesh",undefined,undefined],
+      ["approve move","approach",true,undefined],
       ["approve loop pulse","pulse",undefined,true], ["approve move","home",undefined,undefined]
     ]);
     assert.ok(calls.every(c => c.capture_id === "measured-pair" && c.setup_id && c.thread_id === calls[0].thread_id));

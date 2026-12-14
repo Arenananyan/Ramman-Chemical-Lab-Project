@@ -35,6 +35,11 @@ def apply_exposure():
     return result.returncode == 0, details
 
 
+class DeskServer(ThreadingHTTPServer):
+    # Browsers fetch scripts, styles and camera assets in parallel on page load.
+    request_queue_size = 128
+
+
 class WebcamHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(WEB_ROOT), **kwargs)
@@ -42,6 +47,9 @@ class WebcamHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/experiment/status":
             self.reply_json(experiment.available())
+            return
+        if self.path == "/experiment/connections":
+            self.reply_json(experiment.connections())
             return
         super().do_GET()
 
@@ -105,7 +113,7 @@ if __name__ == "__main__":
                         help="Use Codex CLI for lab chat and the simulated decision, or Groq when configured")
     args = parser.parse_args()
     experiment = Experiment(simulation_only=args.simulation_only, use_codex=args.scientist == "codex")
-    with ThreadingHTTPServer(("127.0.0.1", args.port), WebcamHandler) as server:
+    with DeskServer(("127.0.0.1", args.port), WebcamHandler) as server:
         if not args.simulation_only and not args.keep_camera_settings:
             ok, details = apply_exposure()
             print(f"Camera exposure {'applied' if ok else 'failed'}: {details}", flush=True)

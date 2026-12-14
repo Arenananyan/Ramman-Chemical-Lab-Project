@@ -111,7 +111,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #pump-controls label { margin-top: 8px; }
 #pump-controls .actions { flex-wrap: wrap; gap: 5px; margin: 7px 0; }
 #pump-controls .button { padding: 5px 8px; }
-#manual-pulse-seconds { width: 100%; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--bg-raised); color: inherit; }
+#pump-controls input[type=number] { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--bg-raised); color: inherit; font-size: 12px; }
+.pump-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pump-settings span { display: block; margin-bottom: 5px; }
+#legacy-pump-controls { border-top: 1px solid var(--border-subtle); padding-top: 6px; margin-top: 10px; font-size: 12px; }
 select {
   width: 100%;
   padding: 8px;
@@ -412,3 +415,42 @@ tbody tr.selected th, tbody tr.selected td { color: var(--accent-deep); font-wei
 .chat-turn .activity-trace { margin: 4px 0; }
 .chat-turn .chat-line { padding-left: 12px; border-left: 1px solid var(--border-subtle); }
 .conversation { padding-bottom: 20px; flex: none; }
+
+/* Keep the current slide in sight beside the conversation while the assistant works. */
+#slide-layout, .slide-chat-column { display: contents; }
+.inspecting-slide #slide-layout { display: block; width: 100%; min-width: 0; }
+.inspecting-slide .slide-chat-column { display: block; min-width: 0; }
+#slide-chat-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding: .65rem 0; margin: 0 auto .8rem; width: min(100%,var(--content-width)); border-bottom: 1px solid var(--border-subtle); }
+#slide-chat-header h2 { font-size: 1rem; color: var(--accent-deep); }
+#slide-chat-header .text-button { font-variant-numeric: tabular-nums; }
+#slide-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 .65rem; }
+#slide-actions button { display: inline-flex; gap: .4em; align-items: center; border: 1px solid var(--border-subtle); background: var(--bg-raised); color: var(--accent-deep); border-radius: 8px; padding: 7px 10px; font-weight: 600; font-size: .78rem; }
+#slide-actions button.next-action { background: var(--accent-deep); color: var(--button-text); border-color: var(--accent-deep); }
+#slide-actions button:hover:enabled { box-shadow: 0 0 0 1px var(--accent-deep); }
+#slide-actions svg { width: 15px; height: 15px; }
+.inspecting-slide .mascot-trigger { bottom: 12px; right: 62px; --mascot-size: 40px; }
+.inspecting-slide .composer input { padding-right: 48px; }
+.inspecting-slide #printer-controls { margin-block: 1rem; background: var(--bg-surface); }
+.inspecting-slide #printer-controls .card-body { display: flex; flex-wrap: wrap; gap: .4rem; }
+.inspecting-slide #printer-controls button { margin: 0; font-size: .76rem; }
+.capture-details { margin-block: .6rem; }
+.capture-details > summary { cursor: pointer; color: var(--accent-deep); font-size: .83rem; }
+@media(min-width:1100px) {
+  .inspecting-slide .main { padding: .55rem clamp(1rem,2vw,2.5rem) 1rem; }
+  .inspecting-slide #slide-layout { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(285px,.85fr); gap: clamp(1rem,2vw,2rem); flex: 1; min-height: 250px; }
+  .inspecting-slide #slide-workspace, .inspecting-slide .slide-chat-column { overflow-y:auto; overscroll-behavior:contain; align-self:stretch; margin-bottom:0; }
+  .inspecting-slide #slide-workspace { width:100%; }
+  .inspecting-slide .slide-chat-column { padding: 0 .45rem 1rem; }
+  #slide-chat-header { position: sticky; top:0; z-index:2; background:var(--bg-main); }
+  .inspecting-slide .composer-stack { width:100%; }
+  .inspecting-slide .composer-dock { padding-inline:clamp(1rem,2vw,2.5rem); }
+  .inspecting-slide .chat-turn .assistant-turn { padding-left:0; }
+  .inspecting-slide .chat-turn .assistant-avatar { display:none; }
+}
+@media(max-width:500px) {
+  .inspecting-slide #pump-off span { display:inline; }
+  .inspecting-slide .topbar .mode { display:none; }
+  .inspecting-slide .composer-foot { display:none; }
+  #slide-actions { gap:4px; padding-bottom:5px; }
+  #slide-actions button { padding:6px; font-size:.7rem; }
+}

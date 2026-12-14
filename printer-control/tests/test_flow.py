@@ -68,6 +68,21 @@ class FlowTests(unittest.TestCase):
         self.assertEqual([r['action'] for r in actions], ['status', 'mesh-clear', 'preview'])
         self.assertEqual(printer.submitted_scripts, [])
 
+    def test_simulated_mesh_clear_reconciles_z_and_rejects_motion(self):
+        printer = self.printer(mesh=True)
+        move = printer.state['gcode_move']
+        move['position'][2] -= 0.12
+        move['gcode_position'][2] -= 0.12
+        printer.state['motion_report']['live_velocity'] = 2
+        code, _, _ = self.invoke(printer, ['--mesh-clear'], ['CLEAR'])
+        self.assertEqual(code, 1)
+        self.assertEqual(printer.state['bed_mesh']['profile_name'], 'default')
+        printer.state['motion_report']['live_velocity'] = 0
+        code, output, _ = self.invoke(printer, ['--mesh-clear'], ['CLEAR'])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(move['position'][2], printer.state['toolhead']['position'][2])
+        self.assertEqual(printer.submitted_scripts, [])
+
     def test_test_move_checks_far_boundary_before_dispatch(self):
         printer = self.printer()
         for obj, field in (('toolhead', 'position'), ('motion_report', 'live_position'), ('gcode_move', 'position'), ('gcode_move', 'gcode_position')):

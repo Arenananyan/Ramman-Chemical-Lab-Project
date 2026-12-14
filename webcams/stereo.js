@@ -189,12 +189,92 @@ async function locateCaps(originals) {
   throw new Error(stereoText("Could not identify a matching cylinder cap in both views.", "Երկու պատկերներում համապատասխան կափարիչ չհայտնաբերվեց։"));
 }
 
-async function runStereoAction(action, {threadId, attach, onChange, dryRunId}) {
+const slideErrorMessages = {
+  "Glass detection needs two Full HD camera frames.": "Ապակին հայտնաբերելու համար անհրաժեշտ է երկու Full HD պատկեր։",
+  "Could not identify the four bed marks in both views. Keep A through D visible.": "Չորս հենակետերը չեն երևում երկու պատկերներում։ Նկարեք այնպես, որ A, B, C և D նշաններն էլ երևան։",
+  "No matching microscope slide outline found in both views.": "Ապակու համապատասխան ուրվագիծը չի գտնվել երկու պատկերներում։",
+  "Several slide outlines match. Place one slide on the bed.": "Մի քանի ուրվագիծ է համընկնում։ Հարթակի վրա դրեք մեկ առարկայական ապակի։",
+  "Could not analyze the camera pair. Capture both Full HD frames again.": "Չհաջողվեց վերլուծել զույգը։ Նորից նկարեք երկու Full HD պատկերները։",
+  "The saved Raman XY calibration is unavailable. Check the calibration file.": "Ռամանի XY չափաբերման տվյալները հասանելի չեն։ Ստուգեք չափաբերման ֆայլը։"
+};
+
+function slideErrorText(message) {
+  return stereoText(message, slideErrorMessages[message] || message);
+}
+
+function glassResultText(meta) {
+  const xy = meta.glassBedXY;
+  if (!Array.isArray(xy) || xy.length !== 2) return meta.glassSummary;
+  return stereoText(meta.glassSummary,
+    "Ապակին հայտնաբերվել է։ Կենտրոնի մոտավոր դիրքը՝ X " + xy[0].toFixed(1) + ", Y " + xy[1].toFixed(1) + " մմ։ Մակերևույթի Z-ը չափված չէ։");
+}
+
+const analysisInFlight = new Map();
+async function analyzeGlass(meta, {drops = false, onChange = () => {}} = {}) {
+  if (analysisInFlight.has(meta.id)) throw new Error(stereoText("This capture is already being analyzed.", "Այս նկարն արդեն վերլուծվում է։"));
+  analysisInFlight.set(meta.id, drops ? "drops" : "glass");
+  // A fresh analysis invalidates any selection and the old motion preview.
+  meta.selectedDropId = null;
+  meta.detectionRevision = null;
+  meta.drops = null;
+  meta.glassTargetAvailable = false;
+  meta.previewExpiresAt = null;
+  meta.glassOutlines = null;
+  meta.glassBedXY = null;
+  meta.calibrationError = "";
+  meta.glassSummary = "";
+  meta.analysisError = "";
+  onChange();
+  try {
+    const record = await stereoRecord(meta.id);
+    if (!record || record.threadId !== meta.threadId) {
+      throw new Error(stereoText("The original frames are unavailable. Capture a fresh pair.", "Բնօրինակները հասանելի չեն։ Նկարեք նոր զույգ։"));
+    }
+    const frames = await Promise.all(record.originals.slice(0, 2).map(frameBase64));
+    const result = await stereoPost(drops ? "analyze drops frames" : "analyze glass frames", {...stereoKeys(meta), frames});
+    meta.glassTargetAvailable = result.glass_target_available === true;
+    if (meta.glassTargetAvailable && Number.isFinite(result.preview_remaining_seconds)) {
+      const remaining = Math.max(0, result.preview_remaining_seconds * 1000);
+      const expiry = Date.now() + remaining;
+      meta.previewExpiresAt = expiry;
+      setTimeout(() => {
+        if (meta.previewExpiresAt !== expiry) return;
+        meta.glassTargetAvailable = false;
+        onChange();
+      }, remaining);
+    }
+    meta.ramanSpotOffset = result.raman_spot_offset_xy_mm;
+    meta.glassOutlines = result.glass_outlines;
+    meta.glassSummary = result.summary;
+    meta.glassBedXY = result.bed_xy_mm;
+    meta.drops = drops ? result.drops : null;
+    meta.calibrationError = result.calibration_error || "";
+    meta.detectionRevision = result.detection_revision ?? null;
+    meta.analysisFinishedAt = Date.now();
+    return drops ? dropResultText(meta.drops) : glassResultText(meta);
+  } catch (error) {
+    meta.analysisError = error.message;
+    throw new Error(slideErrorText(error.message));
+  } finally {
+    analysisInFlight.delete(meta.id);
+    onChange();
+  }
+}
+
+async function runStereoAction(action, {threadId, attach, onChange, dryRunId, slideMode = false, capture = null}) {
   if (action === "camera") return stereoText("Camera setup opened.", "Տեսախցիկների կարգավորումները բաց են։");
   if (action === "connect cameras") { await connect(); return el("status").textContent; }
   let meta = currentStereo(threadId);
+  if (action === "detect drops" || action === "detect glass") {
+    meta = capture || meta;
+    if (!meta || meta.threadId !== threadId || meta.imageSize?.[0] !== 1920) {
+      return stereoText("Use Capture pair to take two Full HD frames, then detect the slide or drops.", "Սեղմեք «Նկարել զույգը»՝ երկու Full HD պատկեր ստանալու համար, ապա գտեք ապակին կամ կաթիլները։");
+    }
+    return analyzeGlass(meta, {drops: action === "detect drops", onChange});
+  }
   if (action === "capture pair" || action === "detect object") {
-    if (dryRunId && resolution.value !== "preview") {
+    const slidePair = slideMode && action === "capture pair" && !dryRunId;
+    if ((dryRunId || slidePair) && resolution.value !== "preview") {
       resolution.value = "preview";
       if (sides.some(live)) await connect();
     }
@@ -205,6 +285,10 @@ async function runStereoAction(action, {threadId, attach, onChange, dryRunId}) {
       imageSize: resolution.value === "calibrated" ? [1024, 576] : [1920, 1080],
       order: Boolean(el("stereo-order")?.checked), reference: {}, picks: [null, null], points: []};
     const dryContext = dryRunId ? {run_id: dryRunId, registration: "replacement-bed"} : {};
+    if (slidePair) {
+      dryContext.glass_capture = true;
+      meta.glassCapture = true;
+    }
     if (dryRunId) meta.registration = "replacement-bed";
     stereoCurrent = null;
     // Save photos even when the printer or the pose check is unavailable.
@@ -370,7 +454,7 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
   root.setAttribute("aria-label", stereoText("Stereo capture", "Զույգ պատկերներ"));
   const active = currentStereo(threadId)?.id === meta.id;
   const dryCapture = meta.registration === "replacement-bed";
-  const canPick = active && meta.order && !meta.poseError && !dryCapture;
+  const canPick = active && meta.order && !meta.poseError && !dryCapture && !meta.glassCapture;
   const size = meta.imageSize;
   root.append(stereoElement("strong", stereoText("Stereo capture", "Զույգ պատկերներ") + " · " + size.join(" × ") +
     stereoText(" per view", " յուրաքանչյուր պատկերում")));
@@ -396,7 +480,7 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
       "Սեղմեք նշագծի վրա, ապա դիպչեք խոշորացված հատվածին կամ սլաքներով ճշգրտեք մեկ պիքսելով։")));
     if (!meta.verified) root.append(selector);
     else selector.value = "point";
-  } else if (!dryCapture && !meta.order) {
+  } else if (!dryCapture && !meta.glassCapture && !meta.order) {
     root.append(stereoElement("p", stereoText(
       "Detect cylinder checks camera order using the paper marks. For manual verification, the probe belongs on the right in the first view and on the left in the second.",
       "Գլանի հայտնաբերումը ստուգում է տեսախցիկների հերթականությունը թղթի հենակետերով։ Ձեռքով ստուգելիս զոնդն առաջին պատկերում պետք է լինի աջ կողմում, երկրորդում՝ ձախ։")));
@@ -437,6 +521,20 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
     img.alt = i === 0 ? stereoText("First calibration view", "Առաջին տեսախցիկի պատկեր") : stereoText("Second calibration view", "Երկրորդ տեսախցիկի պատկեր");
     images.push(img);
     photo.append(img);
+    if (meta.glassOutlines?.[i]) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", `0 0 ${size[0]} ${size[1]}`);
+      svg.setAttribute("aria-hidden", "true");
+      svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
+      const outline = document.createElementNS(svg.namespaceURI, "polygon");
+      outline.setAttribute("points", meta.glassOutlines[i].map(point => point.join(",")).join(" "));
+      outline.setAttribute("fill", "none");
+      outline.setAttribute("stroke", "#00aa89");
+      outline.setAttribute("stroke-width", "2");
+      outline.setAttribute("vector-effect", "non-scaling-stroke");
+      svg.append(outline);
+      photo.append(svg);
+    }
     if (showGuides) {
       for (const [name, views] of Object.entries(meta.expectedReferences)) {
         const guide = stereoElement("b", name);
@@ -529,7 +627,15 @@ function renderStereoCapture(meta, {threadId, onChange, onPick, measure, analyze
   if (canPick && meta.verified) {
     selectionAction = addAction(stereoText("Measure selected point", "Չափել նշված կետը"), measure, !meta.picks.every(Boolean));
   }
-  if (active && analyze && !dryCapture) addAction(stereoText("Detect cylinder in this pair", "Գտնել գլանն այս զույգում"), analyze, false);
+  if (active && analyze && !dryCapture && !meta.glassCapture) addAction(stereoText("Detect cylinder in this pair", "Գտնել գլանն այս զույգում"), analyze, false);
+  if (!dryCapture && size[0] === 1920) {
+    addAction(stereoText("Detect glass in this pair", "Գտնել ապակին այս զույգում"), async event => {
+      event.currentTarget.disabled = true;
+      try { await analyzeGlass(meta, {onChange}); }
+      catch { /* The capture records the failed analysis for the operator. */ }
+    }, false);
+    if (meta.analysisError || meta.glassSummary) root.append(stereoElement("p", meta.analysisError ? slideErrorText(meta.analysisError) : Array.isArray(meta.drops) ? dropResultText(meta.drops) : glassResultText(meta)));
+  }
   stereoRecord(meta.id).then(record => {
     if (!root.isConnected) return;
     if (!record) throw new Error("Original frames are unavailable in this browser.");

@@ -7,8 +7,16 @@ const chatLog = el("chat-log");
 const main = el("main");
 const root = document.documentElement;
 const startCommands = ["start", "start demo", "run demo", "start experiment"];
+const clearMeshCommand = "clear mesh and retry preview";
 
 const armenian = {
+  "Inspect a glass slide": "Ուսումնասիրել առարկայական ապակին",
+  "Other printer tools": "Տպիչի այլ գործիքներ",
+  "Detect glass": "Գտնել ապակին",
+  "Detect drops": "Գտնել կաթիլները",
+  "Show Raman coordinates": "Ցույց տալ Ռամանի կոորդինատները",
+  "Preview approach": "Դիտել մոտեցման ուղին",
+  "Capture details": "Նկարի մանրամասները",
   "New chat": "Նոր զրույց",
   "Your workspace": "Աշխատանքային տարածք",
   "Your experiments will appear here.": "Այստեղ կերևան քո փորձերը։",
@@ -20,9 +28,25 @@ const armenian = {
   "Pump off": "Անջատել պոմպը",
   "All pumps off": "Անջատել բոլոր պոմպերը",
   "Pump controls": "Պոմպերի կառավարում",
+  "Pump control": "Պոմպերի կառավարում",
   "Pump output": "Պոմպի ելք",
   "Pump 1 · D9": "Պոմպ 1 · D9",
   "Pump 2 · D10": "Պոմպ 2 · D10",
+  "Pump 1": "Պոմպ 1",
+  "Pump 2": "Պոմպ 2",
+  "Direction": "Ուղղություն",
+  "Forward": "Առաջ",
+  "Reverse": "Հետ",
+  "Power (%)": "Հզորություն (%)",
+  "Duration (seconds)": "Տևողություն (վ)",
+  "Preview run": "Նախադիտել գործարկումը",
+  "Approve pump 1 run": "Հաստատել պոմպ 1-ի գործարկումը",
+  "Approve pump 2 run": "Հաստատել պոմպ 2-ի գործարկումը",
+  "Stop selected pump": "Կանգնեցնել ընտրված պոմպը",
+  "Check pump run": "Ստուգել պոմպի գործարկումը",
+  "Pump status unavailable. Check the run again.": "Պոմպի վիճակն անհասանելի է։ Կրկին ստուգեք գործարկումը։",
+  "Fixed-power controls": "Ֆիքսված հզորությամբ կառավարում",
+  "s": "վ",
   "Manual on": "Միացնել ձեռքով",
   "Off": "Անջատել",
   "Read outputs": "Ստուգել ելքերը",
@@ -67,6 +91,10 @@ const armenian = {
   "Approval required": "Պահանջվում է հաստատում",
   "Approve pulse": "Հաստատել իմպուլսը",
   "Approve move": "Հաստատել շարժումը",
+  "Clear mesh and retry preview": "Անջատել բարձրության շտկումը և նորից նախադիտել",
+  "The bed mesh is active. Clear it for this session to preview the path. Saved profiles stay on the printer. Movement has a separate approval.": "Տպիչի սեղանի բարձրության շտկումը միացված է։ Ուղին նախադիտելու համար անջատիր շտկումն այս աշխատաշրջանի համար։ Պահված պրոֆիլները կմնան տպիչում։ Շարժումը կհաստատես առանձին։",
+  "Bed mesh compensation is off for this session.": "Սեղանի բարձրության շտկումն անջատված է այս աշխատաշրջանի համար։",
+  "Bed mesh change cancelled.": "Սեղանի բարձրության շտկման փոփոխությունը չեղարկվեց։",
   "Confirm only after checking that the full path is clear.": "Հաստատիր, երբ տեղում ստուգես, որ ամբողջ ուղին ազատ է։",
   "Cancel command": "Չեղարկել հրամանը",
   "Message the coordinator": "Գրել համակարգողին",
@@ -151,7 +179,7 @@ Object.assign(armenian, {
   "Chat storage is unavailable. Changes are visible in this tab.": "Զրույցի հիշողությունն անհասանելի է։ Փոփոխությունները տեսանելի են այս ներդիրում։",
   "Read pump firmware": "Ստուգել պոմպի տարբերակը",
   "Run cylinder loop": "Գործարկել գլանի ցիկլը",
-  "Original-bed cylinder loop · Pump 1 (D9)": "Գլանի ցիկլ նախկին հարթակում · պոմպ 1 (D9)",
+  "Original-bed cylinder loop · Pump 1": "Գլանի ցիկլ նախկին հարթակում · պոմպ 1",
   "Cylinder run · pump pulse": "Գլանի ցիկլ · պոմպի իմպուլս",
   "Choose the nozzle Z, pump and pulse duration": "Նշիր ծայրափողի Z-ը, պոմպը և իմպուլսի տևողությունը",
   "Pump pulse duration (seconds)": "Պոմպի իմպուլսի տևողություն (վայրկյան)",
@@ -161,8 +189,8 @@ Object.assign(armenian, {
   "Confirm the pump pulse at the target": "Հաստատիր պոմպի իմպուլսը թիրախի մոտ",
   "Planned pulse": "Նախատեսված իմպուլս",
   "The pump waits for a separate approval at the target.": "Թիրախի մոտ պոմպի գործարկումը պահանջում է առանձին հաստատում։",
-  "I see the outlet of pump 1 (D9) aligned with an open receiver or catch cup.": "Տեսնում եմ, որ պոմպ 1-ի (D9) ելքը բաց անոթի կամ հավաքող բաժակի վերևում է։",
-  "I see the outlet of pump 2 (D10) aligned with an open receiver or catch cup.": "Տեսնում եմ, որ պոմպ 2-ի (D10) ելքը բաց անոթի կամ հավաքող բաժակի վերևում է։",
+  "I verified pump 1 will discharge into an open receiver or catch cup in the selected direction.": "Ստուգել եմ, որ ընտրված ուղղությամբ առաջին պոմպից հեղուկը կլցվի բաց անոթի կամ հավաքող բաժակի մեջ։",
+  "I verified pump 2 will discharge into an open receiver or catch cup in the selected direction.": "Ստուգել եմ, որ ընտրված ուղղությամբ երկրորդ պոմպից հեղուկը կլցվի բաց անոթի կամ հավաքող բաժակի մեջ։",
   "Pulse once and return home": "Մեկ իմպուլս տալ և վերադառնալ սկզբնական դիրք",
   "Return without pulse": "Վերադառնալ առանց իմպուլսի",
   "Use Return without pulse to lift and go home.": "Բարձրանալու և սկզբնական դիրք վերադառնալու համար ընտրիր «Վերադառնալ առանց իմպուլսի»։",
@@ -210,16 +238,70 @@ Object.assign(armenian, {
 
 let language = "en";
 try { language = localStorage.getItem("labLanguage") === "hy" ? "hy" : "en"; } catch {}
-const translate = text => language === "hy" ? (armenian[text] || text) : text;
+function translate(text) {
+  if (language !== "hy" || typeof text !== "string") return text;
+  if (armenian[text]) return armenian[text];
+  const plan = /^Pump ([12]) · (forward|reverse) · (\d+)% · ([\d.e+-]+) s\. Check the outlet, then submit approve pump [12] run or cancel\.$/.exec(text);
+  if (plan) return `Պոմպ ${plan[1]} · ${plan[2] === "forward" ? "առաջ" : "հետ"} · ${plan[3]}% · ${plan[4]} վ։ Ստուգեք պոմպի ելքը, ապա հաստատեք կամ չեղարկեք գործարկումը։`;
+  const accepted = /^Arduino accepted pump ([12]) (forward|reverse) at (\d+)% for ([\d.e+-]+) s\.$/.exec(text);
+  if (accepted) return `Arduino-ն ընդունեց պոմպ ${accepted[1]}-ի հրամանը՝ ${accepted[2] === "forward" ? "առաջ" : "հետ"}, ${accepted[3]}%, ${accepted[4]} վ։`;
+  const done = /^Arduino reported pump ([12]) Done\.$/.exec(text);
+  if (done) return `Arduino-ն հայտնել է, որ պոմպ ${done[1]}-ի գործարկումն ավարտվել է։`;
+  const missing = /^Pump ([12]) stop confirmed\. Arduino did not report Done\.$/.exec(text);
+  if (missing) return `Պոմպ ${missing[1]}-ի կանգը հաստատված է։ Arduino-ն ավարտի ազդանշան չի ուղարկել։`;
+  const stopped = /^Arduino confirmed stop for (all pumps|pump [12])\. Pump ([12]) timed run stopped\.$/.exec(text);
+  if (stopped) return `Arduino-ն հաստատեց ${stopped[1] === "all pumps" ? "բոլոր պոմպերի" : "պոմպ " + stopped[2] + "-ի"} կանգը։ Պոմպ ${stopped[2]}-ի գործարկումը դադարեցվել է։`;
+  return text;
+}
+const pumpName = channel => translate(channel === 2 ? "Pump 2" : "Pump 1");
 let historyEntries = [];
 let conversation = ChatHistory.create("simulation");
 let serviceConfig;
 let serviceUnavailable = false;
+let connectionReading = null;
+let checkingConnections = false;
+function renderConnections() {
+  const last = conversation.printerReading;
+  const status = el("printer-connection");
+  const state = connectionReading?.printer;
+  const newReading = last?.checked > (Date.parse(connectionReading?.observed_at) || 0);
+  const printerLabels = {
+    connected: stereoText("Printer connected", "Տպիչը միացված է"),
+    busy: stereoText("Printer busy", "Տպիչը զբաղված է"),
+    unavailable: stereoText("Printer unavailable · Retry", "Տպիչն անհասանելի է · Կրկնել"),
+    unknown: stereoText("Check printer connection", "Ստուգել տպիչի կապը")
+  };
+  const observed = newReading ? last?.time : connectionReading?.observed_at;
+  status.textContent = checkingConnections ? stereoText("Checking printer…", "Ստուգվում է տպիչը…")
+    : printerLabels[newReading ? (last.failed ? "unavailable" : "connected") : state] || printerLabels.unknown;
+  if (!checkingConnections && observed) status.textContent += " · " + new Date(observed).toLocaleTimeString(language === "hy" ? "hy-AM" : "en-GB", {hour:"2-digit", minute:"2-digit"});
+  status.title = observed ? stereoText("Checked ", "Ստուգվել է՝ ") + new Date(observed).toLocaleTimeString(language === "hy" ? "hy-AM" : "en-GB") : "";
+  status.disabled = isSending() || checkingConnections;
+  const usb = connectionReading?.pump_usb_present;
+  el("pump-connection").textContent = usb === true ? stereoText("Pump USB present", "Պոմպի USB-ն միացված է")
+    : usb === false ? stereoText("Pump USB missing", "Պոմպի USB-ն չի գտնվել") : "";
+}
+async function checkConnections() {
+  if (checkingConnections || !(serviceConfig?.printer_available || serviceConfig?.pump_configured) || !isPrinter()) return;
+  checkingConnections = true;
+  try {
+    const response = await fetch("/experiment/connections", {cache:"no-store"});
+    if (!response.ok) throw new Error();
+    connectionReading = await response.json();
+  } catch {
+    connectionReading = {printer:"unknown"};
+  } finally {
+    checkingConnections = false;
+    if (isPrinter()) renderConnections();
+  }
+}
 let pumpToken = null;
 let manualPumpChannel = null;
 let pumpNeedsOff = false;
-let pumpOffTurn = null;
+const pendingPumpStops = new Set();
 let pumpEpoch = 0;
+const channelStopEpoch = [0, 0, 0];
+let pwmPolling = false;
 const requests = new Map();
 const deleting = new Set();
 
@@ -275,7 +357,16 @@ function icon(name) {
   result.append(use);
   return result;
 }
-function bottom() { main.scrollTop = main.scrollHeight; }
+function bottom() {
+  if (isPrinter() && window.matchMedia("(min-width: 1100px)").matches) {
+    const column = el("slide-chat-header").parentElement;
+    column.scrollTop = column.scrollHeight;
+  } else if (isPrinter() && conversation.turns.at(-1)?.slideResult) {
+    el("slide-workspace").scrollIntoView({block:"start"});
+  } else {
+    main.scrollTop = main.scrollHeight;
+  }
+}
 
 function selectThread(thread) {
   conversation = thread;
@@ -369,9 +460,30 @@ function approvalCard(thread) {
   const printer = thread.mode === "printer";
   const card = node("section", "card");
   card.id = "position-check";
+  if (thread.meshClearRequired) {
+    const actions = node("div", "card-body actions");
+    const runId = thread.runId;
+    const submit = (command, label) => {
+      if (conversation === thread && thread.runId === runId && thread.meshClearRequired) sendExperiment(command, label);
+    };
+    const label = "Clear mesh and retry preview";
+    const clear = control(label, () => submit(clearMeshCommand, label), "button primary");
+    const cancel = control("Cancel", () => submit("cancel", "Cancel"));
+    clear.disabled = cancel.disabled = isSending(thread);
+    actions.append(clear, cancel);
+    card.append(actions);
+    return card;
+  }
   if (thread.pulseChannel) {
-    const label = thread.pulseChannel === 2 ? "Approve pump 2 pulse" : "Approve pump 1 pulse";
-    const heading = node("h3", "card-heading", translate(thread.pulseChannel === 2 ? "Pump 2 · D10" : "Pump 1 · D9") + " · " + thread.manualPulseSeconds + " s");
+    const pwm = Number.isInteger(thread.pumpPowerPercent) && thread.pumpPowerPercent !== 0;
+    const label = "Approve pump " + thread.pulseChannel + (pwm ? " run" : " pulse");
+    const heading = node("h3", "card-heading", pumpName(thread.pulseChannel));
+    const settings = [];
+    if (pwm) {
+      settings.push(translate(thread.pumpPowerPercent < 0 ? "Reverse" : "Forward"), Math.abs(thread.pumpPowerPercent) + "%");
+    }
+    settings.push(thread.manualPulseSeconds + " " + translate("s"));
+    heading.append(node("span", "card-meta", settings.join(" · ")));
     const actions = node("div", "card-body actions");
     const approve = control(label, () => sendExperiment(label.toLowerCase(), label), "button primary");
     const cancel = control("Cancel", () => sendExperiment("cancel", "Cancel"));
@@ -390,11 +502,13 @@ function approvalCard(thread) {
   const stale = stage && (!thread.loopCaptureId || currentStereo(thread.id)?.id !== thread.loopCaptureId);
   if (stale) body.append(node("p", "response-error", translate("The capture for this loop is no longer current. Cancel this run and take a fresh pair.")));
   let check;
-  if (!stale && (stage === "approach" || stage === "pulse")) {
+  if (!stale && (thread.previewDropId || stage === "approach" || stage === "pulse")) {
     check = document.createElement("input");
     check.type = "checkbox";
     const label = node("label", "check-label");
-    label.append(check, node("span", "", translate(stage === "approach"
+    label.append(check, node("span", "", thread.previewDropId
+      ? stereoText("I verified the slide position and the full travel clearance for drop #", "Ստուգել եմ ապակու դիրքը և ամբողջ ուղու ազատությունը կաթիլ №") + thread.previewDropId
+      : translate(stage === "approach"
       ? "I verified that the pump outlet is at the calibrated nozzle tip."
       : "I verified that the outlet is over an open receiver and a 0.5-second pulse is appropriate.")));
     body.append(label);
@@ -406,7 +520,7 @@ function approvalCard(thread) {
     const evidence = {};
     if (check) {
       if (!check.checked) return;
-      evidence[stage === "pulse" ? "open_receiver_aligned" : "outlet_at_nozzle_tip"] = true;
+      evidence[thread.previewDropId ? "clearance_confirmed" : stage === "pulse" ? "open_receiver_aligned" : "outlet_at_nozzle_tip"] = true;
     }
     sendExperiment(approveCommand, approveLabel, null, evidence);
   }, "button primary");
@@ -458,16 +572,26 @@ function renderTurn(thread, turn) {
     }
   }
   if (turn.capture) {
-    response.append(renderStereoCapture(turn.capture, {threadId: thread.id, onPick: () => saveThread(thread),
+    let captureContainer = response;
+    if (turn.capture.glassCapture) {
+      captureContainer = node("details", "capture-details");
+      captureContainer.append(node("summary", "", translate("Capture details")));
+      response.append(captureContainer);
+    }
+    captureContainer.append(renderStereoCapture(turn.capture, {threadId: thread.id, onPick: () => saveThread(thread),
       onChange: () => { saveThread(thread); if (conversation === thread) renderWorkspace(); },
       measure: () => sendExperiment("measure selected point"),
       analyze: () => sendExperiment("analyze captured pair")}));
+    if (thread.mode === "printer" && currentStereo(thread.id) === turn.capture && turn.capture.glassTargetAvailable && !Array.isArray(turn.capture.drops) && !isAwaiting()) {
+      captureContainer.append(glassApproachForm(turn.capture.ramanSpotOffset));
+    }
     if (thread.mode === "printer" && currentStereo(thread.id) === turn.capture && turn.capture.cylinderPoint && !isAwaiting()) {
       const approach = control("Preview approach to cylinder", () => sendExperiment("move to it", "Preview approach to cylinder"));
       approach.disabled = isSending(thread);
       response.append(approach);
     }
   }
+  if (thread.mode === "printer") renderSlideReplyActions(response, thread, turn);
   if (turn.simulation?.vessels?.length) response.append(measurementTable(turn.simulation));
   if (thread.pumpDecisionPending === turn.id && !isSending(thread)) {
     response.append(control("Check cylinder run status", () => sendExperiment("cylinder run status", "Check cylinder run status")));
@@ -475,7 +599,7 @@ function renderTurn(thread, turn) {
     response.append(thread.dry ? dryApprovalCard(thread) : approvalCard(thread));
   }
   if (turn.status === "pending") {
-    if (requests.get(thread.id)?.turn === turn || pumpOffTurn === turn) {
+    if (requests.get(thread.id)?.turn === turn || pendingPumpStops.has(turn)) {
       response.append(node("p", "pending-response", translate("Working…")));
     } else {
       response.append(node("p", "response-error", translate("The page reloaded before the reply arrived.")));
@@ -483,7 +607,14 @@ function renderTurn(thread, turn) {
     }
   }
   if (turn.error) response.append(node("p", "response-error", turn.error));
-  if (turn.retryable || (turn.status === "pending" && requests.get(thread.id)?.turn !== turn && pumpOffTurn !== turn && !isDeviceCommand(turn.command))) {
+  if (thread.phase === "pulsing" && thread.pwmTurn === turn.id && thread.pwmStatusUnavailable) {
+    response.append(node("p", "response-error", translate("Pump status unavailable. Check the run again.")));
+    response.append(control("Check pump run", () => {
+      thread.pwmStatusUnavailable = false;
+      renderWorkspace();
+    }));
+  }
+  if (turn.retryable || (turn.status === "pending" && requests.get(thread.id)?.turn !== turn && !pendingPumpStops.has(turn) && !isDeviceCommand(turn.command))) {
     const retry = control("Retry chat reply", () => sendExperiment(turn.command, turn.label, turn));
     retry.disabled = isSending(thread);
     response.append(retry);
@@ -499,6 +630,7 @@ function renderWorkspace() {
   const printer = isPrinter();
   const hasConversation = conversation.turns.length > 0;
   el("simulated-starters").hidden = !simulation;
+  el("inspect-slide").hidden = !simulation || !serviceConfig?.printer_available;
   el("live-controls").hidden = experimentMode.value !== "live" || !serviceConfig?.live_available || (hasConversation && awaiting);
   el("printer-controls").hidden = !printer || hasConversation;
   el("dry-shortcut").hidden = !printer || !hasConversation;
@@ -506,7 +638,8 @@ function renderWorkspace() {
   el("camera-panel").hidden = simulationOnly() || (!el("camera-panel").open && experimentMode.value !== "live");
   el("empty-state").hidden = hasConversation || !simulation;
   el("conversation").hidden = !hasConversation;
-  el("mode-text").textContent = translate(printer ? "Printer control" : simulation ? "Synthetic simulation" : "Live hardware");
+  const deviceMode = experimentMode.querySelector('[value="printer"]');
+  el("mode-text").textContent = translate(printer ? deviceMode.dataset.label : simulation ? "Synthetic simulation" : "Live hardware");
   el("composer-hint").textContent = translate(serviceConfig?.assistant_engine ? "Chat with the lab assistant or enter a command"
     : printer ? "Try detect object, move home, or status" : "Try start demo or status");
   el("assistant-description").textContent = translate(printer
@@ -520,8 +653,8 @@ function renderWorkspace() {
   el("stop-run").setAttribute("aria-label", translate("Stop simulation"));
   el("pump-off").setAttribute("aria-label", translate("All pumps off"));
   el("pump-controls").hidden = !printer;
-  el("manual-pump-on").disabled = el("manual-pulse-preview").disabled = sending || awaiting;
-  el("manual-pump-off").disabled = sending;
+  el("pwm-preview").disabled = el("manual-pump-on").disabled = el("manual-pulse-preview").disabled =
+    sending || awaiting || conversation.phase === "pulsing";
   el("send").disabled = sending;
   el("pump-off").hidden = !(pumpNeedsOff || printer);
   el("start-live").disabled = sending || awaiting || !el("live-confirmed").checked;
@@ -542,8 +675,51 @@ function renderWorkspace() {
     button.disabled = sending || (awaiting && (button.dataset.startLayout ||
       ["start demo", "start cylinder dry run", "start cylinder pump run"].includes(button.dataset.command)));
   }
+  el("slide-chat-header").hidden = !printer;
+  if (printer) {
+    if (!connectionReading && !checkingConnections) void checkConnections();
+    renderConnections();
+    el("composer-hint").textContent = stereoText("Ask about the slide or a numbered drop", "Հարցրեք ապակու կամ համարակալված կաթիլի մասին");
+  }
+  renderSlideTools(conversation);
   chatLog.replaceChildren(...conversation.turns.map(turn => renderTurn(conversation, turn)));
   renderHistory();
+  watchPwmRun();
+}
+
+function watchPwmRun() {
+  const thread = conversation;
+  if (pwmPolling || !serviceConfig || !isPrinter() || thread.phase !== "pulsing" || !thread.pwmTurn
+      || thread.pwmStatusUnavailable || deleting.has(thread.id)) return;
+  const runId = thread.runId;
+  const turn = thread.turns.find(item => item.id === thread.pwmTurn);
+  if (!turn) return;
+  // Read only. A reload resumes observation without resending the approval.
+  pwmPolling = true;
+  setTimeout(async () => {
+    try {
+      if (conversation !== thread || thread.runId !== runId || thread.phase !== "pulsing") return;
+      const result = await postExperiment("/experiment/chat", {text:"pump run status", mode:"printer",
+        run_id:runId, thread_id:thread.id});
+      if (thread.runId !== runId || thread.phase !== "pulsing" || deleting.has(thread.id)) return;
+      if (result.run_id !== runId || !result.phase) throw new Error("Unknown pump run");
+      if (result.phase !== "pulsing") {
+        thread.phase = result.phase;
+        thread.pwmTurn = null;
+        turn.messages.push(...(result.messages || []));
+        saveThread(thread);
+        if (conversation === thread) renderWorkspace();
+      }
+    } catch {
+      if (thread.runId === runId && thread.phase === "pulsing") {
+        thread.pwmStatusUnavailable = true;
+        if (conversation === thread) renderWorkspace();
+      }
+    } finally {
+      pwmPolling = false;
+      watchPwmRun();
+    }
+  }, 1000);
 }
 
 function applyLanguage() {
@@ -655,29 +831,43 @@ async function pumpHeartbeat(token) {
   } catch {}
   if (pumpToken === token) pumpDisplay(null, "Pump connection lost. Use pump off to confirm the output state.", true);
 }
-async function stopManualPump() {
-  if (pumpOffTurn) return;
-  withdrawPumpPreviews();
+async function stopManualPump(channel = null) {
+  const command = channel ? "pump " + channel + " off" : "pump off";
+  if ([...pendingPumpStops].some(turn => turn.command === command)) return;
+  withdrawPumpPreviews(channel);
   const thread = conversation;
-  const turn = ChatHistory.createTurn("pump off", "All pumps off");
+  const turn = ChatHistory.createTurn(command, channel ? command : "All pumps off");
   registerThread(thread, turn);
-  pumpOffTurn = turn;
-  ++pumpEpoch;
-  pumpDisplay(null, "Working…", true);
+  pendingPumpStops.add(turn);
+  if (channel) ++channelStopEpoch[channel];
+  else ++pumpEpoch;
+  if (!channel || manualPumpChannel === channel) pumpDisplay(null, "Working…", true);
   saveThread(thread);
   renderWorkspace();
   bottom();
   try {
-    const result = await postExperiment("/experiment/chat", {text: "pump off", mode: "printer", thread_id: thread.id});
+    const result = await postExperiment("/experiment/chat", {text: command, mode: "printer", thread_id: thread.id});
     turn.messages = result.messages;
     turn.status = "done";
-    pumpDisplay(null, result.messages.at(-1).text, result.phase === "failed");
+    // A restarted server can acknowledge OFF even if it no longer knows the run ID.
+    for (const entry of historyEntries) {
+      if (result.phase !== "failed" && entry.phase === "pulsing" && entry.pwmStatusUnavailable &&
+          (!channel || entry.pwmActiveChannel === channel)) {
+        entry.phase = "cancelled";
+        entry.pwmTurn = null;
+        entry.pwmStatusUnavailable = false;
+        saveThread(entry);
+      }
+    }
+    if (!channel || !manualPumpChannel || manualPumpChannel === channel) {
+      pumpDisplay(null, result.messages.at(-1).text, result.phase === "failed");
+    }
   } catch (error) {
     turn.error = error.message;
     turn.status = "failed";
-    pumpDisplay(null, error.message, true);
+    if (!channel || !manualPumpChannel || manualPumpChannel === channel) pumpDisplay(null, error.message, true);
   } finally {
-    pumpOffTurn = null;
+    pendingPumpStops.delete(turn);
     saveThread(thread);
     if (thread === conversation) renderWorkspace();
   }
@@ -695,7 +885,7 @@ function withdrawPumpPreviews(channel) {
   }
 }
 
-const cameraActions = new Set(["camera", "connect cameras", "capture pair", "detect object", "measure point", "analyze captured pair"]);
+const cameraActions = new Set(["camera", "connect cameras", "capture pair", "detect object", "detect glass", "detect drops", "measure point", "analyze captured pair"]);
 function localCameraAction(text) {
   const clean = text.trim().toLowerCase().replace(/\s+/g, " ");
   if (cameraActions.has(clean)) return clean;
@@ -710,7 +900,48 @@ function loopCommand(text) {
   return null;
 }
 function isDeviceCommand(text) {
-  return Boolean(dryCommand(text.trim().toLowerCase()) || loopCommand(text)) || /^(?:pump|move|preview|approve|cancel|yes|no|start|run demo|status|position|camera|capture|detect|measure|analyze|connect cameras)\b/i.test(text);
+  return Boolean(dryCommand(text.trim().toLowerCase()) || loopCommand(text)) || /^(?:pump|move|preview|approve|cancel|clear mesh|yes|no|start|run demo|status|position|camera|capture|detect|measure|analyze|connect cameras)\b/i.test(text);
+}
+
+function glassApproachForm(offset) {
+  const form = document.createElement("form");
+  form.className = "glass-approach";
+  form.append(node("strong", "", stereoText("Position Raman head over glass", "Ռամանի գլխիկը մոտեցնել ապակուն")));
+  form.append(node("small", "", stereoText("The offsets are the Raman spot position minus the nozzle position, in printer axes.",
+    "Մուտքագրեք Ռամանի բծի դիրքը հանած ստանդարտ ծայրակի դիրքը՝ տպիչի առանցքներով, մմ։")));
+  const field = (label, required) => {
+    const row = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "number";
+    input.step = "0.001";
+    input.required = required;
+    row.append(label, input);
+    form.append(row);
+    return input;
+  };
+  const dx = field(stereoText("Spot offset X (mm)", "Բծի X շեղում (մմ)"), true);
+  const dy = field(stereoText("Spot offset Y (mm)", "Բծի Y շեղում (մմ)"), true);
+  if (offset) [dx.value, dy.value] = offset;
+  const z = field(stereoText("Verified printer Z (mm, blank keeps capture height)", "Ստուգված տպիչի Z (մմ, դատարկ՝ պահել նկարահանման բարձրությունը)"), false);
+  const label = document.createElement("label");
+  const checked = document.createElement("input");
+  checked.type = "checkbox";
+  checked.required = true;
+  label.append(checked, stereoText(" The paper and slide are fixed in their registered position, and the head clears the slide and travel path.",
+    " Թուղթն ու ապակին ֆիքսված են գրանցված դիրքում, և գլխիկի ճանապարհն ազատ է։"));
+  const preview = document.createElement("button");
+  preview.type = "submit";
+  preview.className = "button secondary";
+  preview.textContent = stereoText("Preview Raman approach", "Դիտել Ռամանի գլխիկի ուղին");
+  form.append(label, preview);
+  form.onsubmit = event => {
+    event.preventDefault();
+    sendExperiment("preview raman head over glass", preview.textContent, null, {
+      spot_offset_mm: [dx.valueAsNumber, dy.valueAsNumber], working_z_mm: z.value === "" ? null : z.valueAsNumber,
+      clearance_confirmed: checked.checked
+    });
+  };
+  return form;
 }
 
 function registerThread(thread, turn) {
@@ -722,11 +953,19 @@ function registerThread(thread, turn) {
   if (conversation === thread) rememberActive();
 }
 
-async function cameraReply(action, thread, turn) {
+async function cameraReply(action, thread, turn, useCameraSettings = false) {
   if (!cameraActions.has(action)) throw new Error("Unknown camera action.");
   if (deleting.has(thread.id) || conversation !== thread) throw new Error("Return to the originating chat and submit the camera request again.");
   if (action === "camera" || action === "connect cameras") openCameras();
+  const capture = slideCapture(thread);
+  const inspecting = thread.mode === "printer" && ["capture pair", "detect glass", "detect drops"].includes(action) && !useCameraSettings;
+  if (inspecting && thread.phase === "awaiting") throw new Error(stereoText("Review or cancel the pending action first.", "Նախ հաստատեք կամ չեղարկեք սպասող գործողությունը։"));
+  if (inspecting) {
+    thread.dropChoice = null;
+    if (action !== "capture pair" && !capture) turn.slideOffer = "capture pair";
+  }
   const message = await runStereoAction(action, {
+    slideMode: inspecting, capture,
     threadId: thread.id,
     attach: capture => {
       turn.capture = capture;
@@ -738,6 +977,7 @@ async function cameraReply(action, thread, turn) {
       if (conversation === thread) renderWorkspace();
     }
   });
+  turn.slideResult = inspecting && !turn.slideOffer;
   turn.messages = [{role: "Camera", text: message}];
 }
 
@@ -745,6 +985,7 @@ async function performTurn(thread, turn, chatOnly, approvalEvidence) {
   const mode = thread.mode;
   const text = turn.command;
   const activationEpoch = pumpEpoch;
+  const channelEpochs = channelStopEpoch.slice();
   const normalized = text.trim().toLowerCase().replace(/\s+/g, " ");
   const dry = !chatOnly && mode === "printer" && dryCommand(normalized, thread);
   try {
@@ -753,7 +994,7 @@ async function performTurn(thread, turn, chatOnly, approvalEvidence) {
     if (dry) {
       await performDryTurn(dry, thread, turn, approvalEvidence);
     } else if (camera) {
-      await cameraReply(camera, thread, turn);
+      await cameraReply(camera, thread, turn, approvalEvidence.use_camera_settings === true);
     } else {
       const loop = !chatOnly && mode === "printer" && loopCommand(text);
       if (loop) {
@@ -769,9 +1010,12 @@ async function performTurn(thread, turn, chatOnly, approvalEvidence) {
       }
       const request = {text: loop || text, mode, run_id: thread.runId, thread_id: thread.id,
         history: ChatHistory.context(thread, turn), language, has_selection: hasStereoSelection(thread.id), ...approvalEvidence};
+      const meta = mode === "printer" ? slideCapture(thread) : null;
+      const revision = meta?.detectionRevision;
+      if (mode === "printer") request.slide_context = slideAssistantContext(thread);
       if (chatOnly) request.chat_only = true;
-      if (mode === "printer" && (loop || /^move to point\b/.test(normalized) ||
-          ["approve move", "approve loop pulse"].includes(normalized))) {
+      if (mode === "printer" && (loop || normalized === "preview raman head over glass" || /^move to point\b/.test(normalized) ||
+          ["approve move", "approve loop pulse", clearMeshCommand].includes(normalized))) {
         Object.assign(request, stereoMoveContext(thread.id));
       }
       if (mode === "simulation") request.layout = simulationLayout.value;
@@ -786,14 +1030,34 @@ async function performTurn(thread, turn, chatOnly, approvalEvidence) {
         ++pumpEpoch;
         pumpDisplay(null, "Working…", true);
       }
-      const result = await postExperiment("/experiment/chat", request);
+      let result = await postExperiment("/experiment/chat", request);
+      if (result.client_action && (conversation !== thread || deleting.has(thread.id) || meta !== slideCapture(thread) || revision !== meta?.detectionRevision)) {
+        throw new Error(stereoText("The capture or chat changed. Repeat the request for the current pair.", "Նկարը կամ զրույցը փոխվել է։ Կրկնեք հարցումը ընթացիկ զույգի համար։"));
+      }
+      if (dropIntents.has(result.client_action)) {
+        if (mode !== "printer" || chatOnly) throw new Error("This action requires the printer workspace.");
+        const preview = resolveDropAction(thread, turn, result.client_action, result.drop_selector);
+        if (!preview) { turn.status = "done"; return; }
+        Object.assign(request, preview);
+        result = await postExperiment("/experiment/chat", request);
+      }
       if (result.client_action) {
         if (chatOnly) throw new Error("A chat retry can only return a text reply.");
         await cameraReply(result.client_action, thread, turn);
+      } else if (normalized === clearMeshCommand && result.dry_stage) {
+        rememberDryResult(thread, turn, result, result.capture_id);
+        if (result.phase === "awaiting" && result.dry_stage === "capture") {
+          await performDryTurn("capture dry cylinder", thread, turn, {});
+        }
       } else {
         turn.messages.push(...(result.messages || []));
-        if (result.observed_at) turn.observedAt = result.observed_at;
-        if (result.pump_token && activationEpoch === pumpEpoch) pumpDisplay(result.pump_token, "", false, result.manual_channel || 1);
+        if (result.observed_at) {
+          turn.observedAt = result.observed_at;
+          if (mode === "printer") thread.printerReading = {time:result.observed_at, checked:Date.parse(result.observed_at)};
+        }
+        const channel = result.pump_channel || result.manual_channel || 1;
+        const stoppedSinceRequest = activationEpoch !== pumpEpoch || channelEpochs[channel] !== channelStopEpoch[channel];
+        if (result.pump_token && !stoppedSinceRequest) pumpDisplay(result.pump_token, "", false, channel);
         if (!chatOnly && normalized === "pump off") pumpDisplay(null, turn.messages.at(-1)?.text, result.phase === "failed");
         if (!chatOnly && /^pump [12] off$/.test(normalized)) {
           const channel = Number(normalized.split(" ")[1]);
@@ -801,12 +1065,22 @@ async function performTurn(thread, turn, chatOnly, approvalEvidence) {
           if (manualPumpChannel === channel) pumpDisplay(null, turn.messages.at(-1)?.text);
         }
         // A plain assistant reply has no run. It cannot clear, create or move an approval.
-        if (result.run_id) {
+        if (result.run_id && !(result.pump_channel && result.phase === "awaiting" && stoppedSinceRequest)) {
           const newRun = result.run_id !== thread.runId;
           thread.runId = result.run_id;
           thread.phase = result.phase;
+          if (result.phase === "pulsing" && Number.isInteger(result.power_percent)) {
+            thread.pwmTurn = newRun || !thread.pwmTurn ? turn.id : thread.pwmTurn;
+            thread.pwmActiveChannel = result.pump_channel;
+            thread.pwmStatusUnavailable = false;
+          } else {
+            thread.pwmTurn = null;
+          }
+          thread.previewDropId = result.phase === "awaiting" ? result.drop_id || null : null;
+          thread.meshClearRequired = result.phase === "awaiting" && result.mesh_clear_required === true;
           thread.pulseChannel = result.phase === "awaiting" ? (result.pump_channel || null) : null;
           thread.manualPulseSeconds = result.pulse_seconds;
+          thread.pumpPowerPercent = result.phase === "awaiting" ? result.power_percent : null;
           if (newRun || result.phase !== "awaiting") thread.dry = null;
           thread.loopStage = result.phase === "awaiting" ? (result.loop_stage || (newRun ? null : thread.loopStage)) : null;
           if (thread.loopStage && newRun) thread.loopCaptureId = request.capture_id;
@@ -823,13 +1097,15 @@ async function performTurn(thread, turn, chatOnly, approvalEvidence) {
     }
     turn.status = "done";
   } catch (error) {
+    if (mode === "printer" && ["status", "position"].includes(normalized)) thread.printerReading = {failed:true,checked:Date.now()};
     turn.error = error.message;
     turn.status = "failed";
     turn.retryable = !dry && (error.retryable === true || (error.retryable === undefined && !turn.capture && !isDeviceCommand(text)));
     if (/^(?:There is no matching |No matching active dry run )/.test(error.message) &&
-        (dry || /^approve pump [12] pulse$/.test(normalized) || ["cancel", "approve move", "approve loop pulse", "yes", "no"].includes(normalized))) {
+        (dry || /^approve pump [12] (?:pulse|run)$/.test(normalized) || [clearMeshCommand, "cancel", "approve move", "approve loop pulse", "yes", "no"].includes(normalized))) {
       thread.approvalTurnId = null;
       thread.phase = "idle";
+      thread.meshClearRequired = false;
       thread.dry = null;
       thread.pulseChannel = null;
     }
@@ -880,14 +1156,33 @@ window.addEventListener("storage", event => {
   Promise.resolve(requests.get(id)?.done).then(() => deleteStereoCaptures(id)).catch(error => notice(error.message));
 });
 el("stop-run").addEventListener("click", () => sendExperiment("no", "Stop simulation"));
-el("pump-off").addEventListener("click", stopManualPump);
+el("pump-off").addEventListener("click", () => stopManualPump());
 el("manual-pump-on").addEventListener("click", () => sendExperiment("pump " + el("pump-channel").value + " on"));
-el("manual-pump-off").addEventListener("click", () => sendExperiment("pump " + el("pump-channel").value + " off"));
+el("manual-pump-off").addEventListener("click", () => stopManualPump(Number(el("pump-channel").value)));
+el("pwm-run-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const channel = el("pump-channel").value;
+  const power = el("pwm-power").valueAsNumber * (el("pwm-direction").value === "reverse" ? -1 : 1);
+  const seconds = el("pwm-seconds").valueAsNumber;
+  setSidebar(false);
+  sendExperiment("pump " + channel + " run " + power + " " + seconds);
+});
 el("manual-pulse-preview").addEventListener("click", () => {
   const duration = el("manual-pulse-seconds");
   if (duration.reportValidity()) sendExperiment("pump " + el("pump-channel").value + " pulse " + duration.value);
 });
-el("capture").addEventListener("click", () => sendExperiment("capture pair", "Capture pair"));
+el("capture").addEventListener("click", () => sendExperiment("capture pair", "Capture pair", null, {use_camera_settings:true}));
+el("inspect-slide").addEventListener("click", () => {
+  experimentMode.value = "printer";
+  newChat();
+});
+el("printer-connection").addEventListener("click", checkConnections);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - (Date.parse(connectionReading?.observed_at) || 0) > 60000) void checkConnections();
+});
+for (const button of document.querySelectorAll("[data-slide-command]")) {
+  button.addEventListener("click", () => sendExperiment(button.dataset.slideCommand, button.querySelector("[data-label]").dataset.label));
+}
 el("start-live").addEventListener("click", () => sendExperiment("start demo", "Start live demo"));
 el("live-confirmed").addEventListener("change", renderWorkspace);
 el("chat-form").addEventListener("submit", event => {
@@ -957,7 +1252,13 @@ fetch("/experiment/status").then(response => {
   return response.json();
 }).then(config => {
   serviceConfig = config;
-  experimentMode.querySelector('[value="printer"]').disabled = !config.printer_available;
+  const deviceMode = experimentMode.querySelector('[value="printer"]');
+  deviceMode.disabled = !config.printer_available && !config.pump_configured;
+  if (config.pump_configured && !config.printer_available) {
+    deviceMode.dataset.label = "Pump control";
+    deviceMode.textContent = translate("Pump control");
+    el("pump-controls").open = true;
+  }
   experimentMode.querySelector('[value="live"]').disabled = !config.live_available;
   experimentMode.value = conversation.mode;
   renderWorkspace();

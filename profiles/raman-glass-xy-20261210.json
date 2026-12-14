@@ -1,0 +1,11 @@
+{
+  "nozzle_xy_mm": [
+    0,
+    0
+  ],
+  "raman_spot_xy_mm": [
+    48,
+    1
+  ],
+  "measurement": "Simultaneous positions on the registered bed with the toolhead stationary, 2026-12-10."
+}

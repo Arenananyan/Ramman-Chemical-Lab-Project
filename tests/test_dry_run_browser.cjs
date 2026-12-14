@@ -43,11 +43,13 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
       messages: [{role: "Printer", text: stage}], ...fields});
     const apex = marked ? {height_above_paper_mm: 83.13, pixels: [[934, 525], [770, 515]]} : undefined;
     const measured = {cap_xy: [131.92, 97.55], cap_height_above_paper_mm: 82.07, apex_mark: apex};
-    const parked = awaiting("at_target", {...measured, target_z: 90, pulse_seconds: 0.5,
+    const signedPower = channel === 2 ? -42 : 100;
+    const parked = awaiting("at_target", {...measured, target_z: 90, pulse_seconds: 0.5, cylinder_power_percent: signedPower,
       cylinder_pump_channel: channel, pulse_unavailable: pump === "return"});
     const done = {phase: "completed", run_id: "done", messages: [{role: "Printer", text: "Returned home."}]};
     await page.route(base + "/**", async route => {
       const url = new URL(route.request().url());
+      if (url.pathname === "/experiment/connections") return route.fulfill({json: {printer:"connected", pump_usb_present:true}});
       if (url.pathname === "/experiment/status") return route.fulfill({json: {printer_available: true}});
       if (url.pathname === "/camera-exposure") return route.fulfill({json: {ok: true}});
       if (url.pathname !== "/experiment/chat") {
@@ -69,7 +71,7 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
             z_min_exclusive: 84, z_max_exclusive: 205}); break;
         case "preview dry run":
           result = awaiting("review", {...measured, target_z: data.target_z, pulse_seconds: data.pulse_seconds,
-            cylinder_pump_channel: data.cylinder_pump_channel,
+            cylinder_pump_channel: data.cylinder_pump_channel, cylinder_power_percent: data.cylinder_power_percent,
             motion: "Lift to Z 205 → cap → Z 90 → lift to Z 205 → home."}); break;
         case "approve dry run":
           if (pump === "return") return route.abort();
@@ -115,10 +117,14 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
     }
     await z.fill("90");
     const cylinderPump = card.getByRole("combobox", {name: "Cylinder pump"});
-    const selectedLabel = channel === 2 ? "Pump 2 · D10" : "Pump 1 · D9";
+    const selectedLabel = channel === 2 ? "Pump 2" : "Pump 1";
     if (pump) {
       assert.equal(await cylinderPump.inputValue(), "1");
       await cylinderPump.selectOption({label: selectedLabel});
+      if (channel === 2) {
+        await card.getByLabel("Direction", {exact:true}).selectOption({label:"Reverse"});
+        await card.getByLabel("Power (%)", {exact:true}).fill("42");
+      }
       const duration = card.getByRole("spinbutton", {name: /Pump pulse duration/});
       assert.equal(await duration.inputValue(), "");
       for (const invalid of ["", "0.09", "2.001"]) {
@@ -149,6 +155,7 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
       assert.ok((await card.innerText()).includes(selectedLabel));
       assert.match(await card.innerText(), /Z 90 mm/);
       assert.match(await card.innerText(), /0\.5 s/);
+      assert.ok((await card.innerText()).includes(channel === 2 ? "Reverse 42%" : "Forward 100%"));
       const pulse = card.getByRole("button", {name: "Pulse once and return home"});
       if (pump === "return") {
         assert.equal(await pulse.count(), 0);
@@ -193,11 +200,14 @@ for (const {name, marked = false, pump, channel} of cases) test(name, {
     assert.equal(approved.cylinder_pump_channel, channel);
     if (pump) {
       assert.equal(reviewed.pulse_seconds, 0.5);
+      assert.equal(reviewed.cylinder_power_percent, signedPower);
+      assert.equal(approved.cylinder_power_percent, signedPower);
       assert.equal(approved.pulse_seconds, 0.5);
       assert.equal(approved.receiver_confirmed, undefined);
       assert.equal(calls.at(-1).run_id, "at_target");
       if (pump === "pulse") {
         assert.equal(calls.at(-1).cylinder_pump_channel, channel);
+        assert.equal(calls.at(-1).cylinder_power_percent, signedPower);
         assert.equal(calls.at(-1).pulse_seconds, 0.5);
         assert.equal(calls.at(-1).receiver_confirmed, true);
         assert.equal(calls.at(-1).target_z, 90);

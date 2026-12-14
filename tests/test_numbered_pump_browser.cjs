@@ -16,6 +16,7 @@ test("pump selector, pulse approval and manual lease keep their channel", async 
     page.on("pageerror", error => errors.push(error.message));
     await page.route(base + "/**", async route => {
       const url = new URL(route.request().url());
+      if (url.pathname === "/experiment/connections") return route.fulfill({json: {printer:"connected", pump_usb_present:true}});
       if (url.pathname === "/experiment/status") return route.fulfill({json: {printer_available: true}});
       if (url.pathname === "/experiment/pump-keepalive") return route.fulfill({json: {active: true}});
       if (url.pathname !== "/experiment/chat") {
@@ -35,6 +36,7 @@ test("pump selector, pulse approval and manual lease keep their channel", async 
     await page.waitForFunction(() => !document.querySelector('option[value="printer"]').disabled);
     await page.locator("#experiment-mode").selectOption("printer");
     await page.getByText("Pump controls", {exact: true}).click();
+    await page.getByText("Fixed-power controls", {exact: true}).click();
     await page.locator("#pump-channel").selectOption("2");
     await page.locator("#manual-pulse-seconds").fill("1.5");
     await page.getByRole("button", {name: "Preview pulse"}).click();

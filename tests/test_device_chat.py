@@ -93,7 +93,8 @@ class PointTravelTests(unittest.TestCase):
             printer.state[obj][key][2] = 200
         with patch("experiment.printer_chat.SSHPrinter", return_value=printer), patch.dict(
                 "os.environ", {"PRINTER_ALLOW_MOTION": "1"}):
-            plan, text = printer_response({"text": "move 110 120 65 5"}, None, point_move=True)
+            plan, text = printer_response({"text": "move 110 120 65 5"}, None)
+            self.assertIn("Move in X/Y at Z 200.000 mm, then lower to Z 65.000 mm.", text)
             self.assertIn("X 110.000, Y 120.000, Z 200.000 mm → X 110.000, Y 120.000, Z 65.000 mm", text)
             printer_response({"text": "approve move", "run_id": plan["id"]}, plan)
             self.assertEqual(printer.submitted_scripts, [
@@ -107,7 +108,7 @@ class PointTravelTests(unittest.TestCase):
         patches.enter_context(patch("experiment.printer_chat.SSHPrinter", return_value=printer))
         patches.enter_context(patch.dict("os.environ", {"PRINTER_ALLOW_MOTION": "1"}))
         request = {"text": "move 110 120 15 5", "thread_id": "marks"}
-        plan, text = printer_response(request, None, point_move=True)
+        plan, text = printer_response(request, None)
         self.assertEqual(plan["phase"], "awaiting")
         self.assertIn("X 100.000, Y 100.000, Z 15.000 mm → X 110.000, Y 120.000, Z 15.000 mm", text)
         approval = {"text": "approve move", "run_id": plan["id"], "thread_id": "unrelated"}

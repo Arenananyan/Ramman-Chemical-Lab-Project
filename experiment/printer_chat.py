@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from printer_client import PrinterError, SSHPrinter, checked, run_prepared
 from printer_commands import error_info
-from printer_policy import REPORT_ROUNDOFF, SafetyError, mesh_active, same_position
+from printer_policy import CLEAR_MESH_HINT, REPORT_ROUNDOFF, SafetyError, mesh_active, same_position
 
 NUMBER = r"([+-]?(?:[0-9]+(?:\.[0-9]{1,3})?|\.[0-9]{1,3}))"
 MOVE_COMMAND = re.compile(rf"(move|preview) {NUMBER} {NUMBER} {NUMBER}(?: {NUMBER})?")
@@ -14,18 +14,23 @@ DEFAULT_MOVE_SPEED = 5
 HOME_MOVE = "move 100 222 200 30"
 STATUS_COMMANDS = {"status", "--status", "position", "վիճակ", "դիրք"}
 MOVE_REVIEW_COMMANDS = {"approve move", "cancel"}
+CLEAR_AND_PREVIEW = "clear mesh and retry preview"
+
+
+class ActiveBedMesh(ValueError):
+    """A preview needs the active compensation unloaded before it can be calculated."""
 
 
 def is_printer_command(text):
     command = " ".join(text.lower().split())
-    return command in STATUS_COMMANDS | MOVE_REVIEW_COMMANDS | {"move home"} or MOVE_COMMAND.fullmatch(command) is not None
+    return command in STATUS_COMMANDS | MOVE_REVIEW_COMMANDS | {"move home", CLEAR_AND_PREVIEW} or MOVE_COMMAND.fullmatch(command) is not None
 
 
 def describe_position(values):
     return ", ".join(f"{axis} {value:.3f}" for axis, value in zip("XYZ", values)) + " mm"
 
 
-def printer_response(request, run, *, point_move=False):
+def printer_response(request, run):
     command = " ".join(request["text"].lower().split())
     own_run = run if (run and run["mode"] == "printer" and run["id"] == request.get("run_id")
                       and run.get("thread_id") == request.get("thread_id")) else None
@@ -62,16 +67,20 @@ def printer_response(request, run, *, point_move=False):
     action, x, y, z, speed_text = match.groups()
     target = {"x": float(x), "y": float(y), "z": float(z)}
     speed = DEFAULT_MOVE_SPEED if speed_text is None else float(speed_text)
-    query = {"action": "absolute-preview", "target": target, "speed_mm_s": speed}
-    if point_move:
-        query["clearance_path"] = True
-    plan = printer_query(query)["plan"]
+    plan = printer_query({"action": "absolute-preview", "target": target, "speed_mm_s": speed,
+                          "clearance_path": True})["plan"]
     if not plan["targets"]:
         return own_run, f"Already at {describe_position(plan['end'])}."
     positions = " → ".join(describe_position(xyz) for xyz in [plan["start"], *plan["targets"]])
     path = f"{positions} at {plan['speed_mm_s']:g} mm/s."
+    if len(plan["targets"]) == 2:
+        start_z, end_z = plan["start"][2], plan["end"][2]
+        if end_z > start_z:
+            path = f"Raise to Z {end_z:.3f} mm, then move in X/Y. {path}"
+        else:
+            path = f"Move in X/Y at Z {start_z:.3f} mm, then lower to Z {end_z:.3f} mm. {path}"
     if action == "preview":
-        return own_run, f"Straight-line preview. {path}"
+        return own_run, f"Preview. {path}"
     if os.environ.get("PRINTER_ALLOW_MOTION") != "1":
         return own_run, f"{path} Start the local server with PRINTER_ALLOW_MOTION=1 to enable approval."
     new_run = {"id": uuid4().hex, "mode": "printer", "phase": "awaiting", "thread_id": request.get("thread_id"),
@@ -83,16 +92,19 @@ def printer_query(request):
     try:
         return checked(SSHPrinter(), request)
     except (OSError, PrinterError, SafetyError) as error:
+        if request["action"] == "absolute-preview" and CLEAR_MESH_HINT in error_info(error)["message"]:
+            raise ActiveBedMesh("A bed mesh is active. Start a fresh move preview.") from error
         raise ValueError(printer_error_message(error)) from error
 
 
 def printer_error_message(error):
-    message = error_info(error)["message"]
-    if "run ./printerctl mesh-clear" in message:
-        host = os.environ["SSH_HOST"]
-        return ("Bed mesh is active. From the project folder, run "
-                f"SSH_HOST={host} ./printer-control/printerctl mesh-clear in Terminal. "
-                "Confirm with CLEAR, then preview the move again.")
+    info = error_info(error)
+    message = info["message"]
+    if info["details"].get("stop_requested"):
+        stop = "Emergency stop confirmed." if info["details"].get("stop_confirmed") else "Emergency stop requested. Check the printer display."
+        return f"{message}. {stop} Inspect the head and bed before restarting the firmware and homing."
+    if CLEAR_MESH_HINT in message or "requires an inactive bed mesh" in message:
+        return "A bed mesh is active. Start a fresh preview to review clearing it."
     return message
 
 

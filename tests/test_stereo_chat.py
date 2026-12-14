@@ -57,6 +57,121 @@ class StereoCaptureTests(TestCase):
     def measure(self):
         return self.chat("measure point", pixels=self.point_picks)
 
+    def test_raman_preview_uses_current_slide_and_signed_spot_offset(self):
+        from test_glass_slide import slide_pair
+        from experiment.stereo_chat import GLASS_MOVE
+
+        frames = [b64encode(cv2.imencode(".png", frame)[1]).decode() for frame in slide_pair()]
+        self.capture(glass_capture=True)
+        result = self.chat("analyze glass frames", frames=frames)
+        self.assertTrue(result["glass_target_available"])
+        setup = {"spot_offset_mm": [12, -5], "clearance_confirmed": True}
+        preview = self.chat(GLASS_MOVE, **setup)
+        x, y = result["bed_xy_mm"]
+        np.testing.assert_allclose(self.app.run["plan"]["end"], [x - 12, y + 5, self.state["motion_report"]["live_position"][2]], atol=.001)
+        self.assertEqual(self.printer.submitted_scripts, [])
+        self.state["toolhead"]["print_time"] += 1
+        self.assertEqual(self.chat("approve move", run_id=preview["run_id"])["phase"], "cancelled")
+        self.assertEqual(self.printer.submitted_scripts, [])
+
+        self.capture(glass_capture=True)
+        self.chat("analyze glass frames", frames=frames)
+        self.assertEqual(result["raman_spot_offset_xy_mm"], [48, 1])
+        calibrated = self.chat(GLASS_MOVE, clearance_confirmed=True)
+        np.testing.assert_allclose(self.app.run["plan"]["end"],
+                                   [x - 48, y - 1, self.state["motion_report"]["live_position"][2]], atol=.001)
+        self.assertEqual(self.printer.submitted_scripts, [])
+        self.chat("cancel", run_id=calibrated["run_id"])
+        with self.assertRaises(ValueError):
+            self.chat(GLASS_MOVE, spot_offset_mm=[0, 0])
+        preview = self.chat(GLASS_MOVE, working_z_mm=25, **setup)
+        self.assertEqual(self.app.run["plan"]["end"][2], 25)
+        self.assertEqual(self.chat("approve move", run_id=preview["run_id"])["phase"], "completed")
+
+    def test_archived_glass_detection_is_image_only(self):
+        from test_glass_slide import slide_pair
+        from experiment.stereo_chat import GLASS_MOVE
+
+        frames = [b64encode(cv2.imencode(".png", frame)[1]).decode() for frame in slide_pair()]
+        self.capture()
+        self.assertNotIn("glass_target_available", self.chat("analyze glass frames", frames=frames))
+        with self.assertRaisesRegex(ValueError, "Capture a fresh pair"):
+            self.chat(GLASS_MOVE, spot_offset_mm=[1, 1], clearance_confirmed=True)
+        self.assertFalse(self.printer.submitted_scripts)
+
+    def analyze_drops(self, **request):
+        detections = {"summary": "Drops detected", "bed_xy_mm": [170., 61.], "glass_outlines": [],
+                      "drops": [{"id": 1, "color": "yellow", "status": "matched", "bed_xy_mm": [167., 63.],
+                                 "pixels": [[672, 346], [876, 385]]},
+                                {"id": 2, "color": "unknown", "status": "review", "bed_xy_mm": None,
+                                 "pixels": [[733, 354], None], "review_reason": "single_view"}]}
+        with (patch("experiment.stereo_chat.read_pair", return_value=[None, None]),
+              patch("slide_drops.detect_drops", return_value=detections)):
+            return self.chat("analyze drops frames", **request)
+
+    def test_drop_targets_use_saved_calibration_and_approved_server_plan(self):
+        from experiment.stereo_chat import GLASS_MOVE
+
+        self.capture(glass_capture=True)
+        with patch("experiment.stereo_chat.capture_pose") as read_printer:
+            result = self.analyze_drops()
+            read_printer.assert_not_called()
+        self.assertEqual(result["drops"][0]["raman_xy_mm"], [119., 62.])
+        self.assertIsNone(result["drops"][1]["raman_xy_mm"])
+        revision = result["detection_revision"]
+        with self.assertRaisesRegex(ValueError, "matched in both"):
+            self.chat(GLASS_MOVE, drop_id=2, detection_revision=revision)
+        for invalid_id in (True, "1", None):
+            with self.assertRaises(ValueError):
+                self.chat(GLASS_MOVE, drop_id=invalid_id, detection_revision=revision)
+        with self.assertRaisesRegex(ValueError, "detection changed"):
+            self.chat(GLASS_MOVE, drop_id=1, detection_revision=revision - 1)
+        preview = self.chat(GLASS_MOVE, drop_id=1, detection_revision=revision,
+                            bed_xy_mm=[0, 0], raman_xy_mm=[0, 0], spot_offset_mm=[0, 0])
+        self.assertEqual(preview["drop_id"], 1)
+        self.assertEqual(self.app.run["plan"]["end"], [119., 62., self.state["motion_report"]["live_position"][2]])
+        self.assertIn("drop 1", preview["messages"][0]["text"])
+        with self.assertRaisesRegex(ValueError, "clearance"):
+            self.chat("approve move", run_id=preview["run_id"])
+        self.assertEqual(self.printer.submitted_scripts, [])
+        self.assertEqual(self.chat("approve move", run_id=preview["run_id"], clearance_confirmed=True)["phase"], "completed")
+        self.assertTrue(self.printer.submitted_scripts)
+
+    def test_mesh_retry_preserves_selected_drop_and_approval(self):
+        from experiment.stereo_chat import GLASS_MOVE
+
+        self.capture(glass_capture=True)
+        result = self.analyze_drops()
+        self.state["bed_mesh"]["profile_name"] = "default"
+        mesh = self.chat(GLASS_MOVE, drop_id=1, detection_revision=result["detection_revision"])
+        self.assertTrue(mesh["mesh_clear_required"])
+        preview = self.chat("clear mesh and retry preview", run_id=mesh["run_id"])
+        self.assertEqual(preview["drop_id"], 1)
+        self.assertEqual(preview["phase"], "awaiting")
+        np.testing.assert_allclose(self.app.run["plan"]["end"][:2], [119., 62.])
+        self.assertEqual(self.state["bed_mesh"]["profile_name"], "")
+        self.assertEqual(self.printer.submitted_scripts, [])
+
+    def test_redetection_other_chat_and_changed_offset_cannot_actuate_stale_drop(self):
+        from experiment.stereo_chat import GLASS_MOVE
+
+        self.capture(glass_capture=True)
+        result = self.analyze_drops()
+        archive = self.analyze_drops(thread_id="other")
+        self.assertEqual(archive["drops"][0]["raman_xy_mm"], [119., 62.])
+        self.assertNotIn("detection_revision", archive)
+        evidence = {"drop_id": 1, "detection_revision": result["detection_revision"]}
+        with self.assertRaisesRegex(ValueError, "no longer current"):
+            self.chat(GLASS_MOVE, thread_id="other", **evidence)
+        preview = self.chat(GLASS_MOVE, **evidence)
+        revised = self.analyze_drops()
+        self.assertNotEqual(result["detection_revision"], revised["detection_revision"])
+        self.assertEqual(self.chat("approve move", run_id=preview["run_id"], clearance_confirmed=True)["phase"], "cancelled")
+        with patch("experiment.stereo_chat.measured_raman_offset_xy", return_value=[1, 2]):
+            with self.assertRaisesRegex(ValueError, "calibration changed"):
+                self.chat(GLASS_MOVE, drop_id=1, detection_revision=revised["detection_revision"])
+        self.assertEqual(self.printer.submitted_scripts, [])
+
     def test_scaling_requires_verified_physical_reference_and_calibration_order(self):
         self.capture()
         with self.assertRaisesRegex(ValueError, "Verify physical registration"):

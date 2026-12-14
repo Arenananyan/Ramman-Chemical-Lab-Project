@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -26,13 +27,18 @@ from case_fit import project
 from measure_point import cameras_for_size, load_registration
 
 
-def cylinder_images(pair=None):
-    if pair:
-        combined = cv2.imread(str(pair))
-        if combined is None or combined.shape != (1080, 3840, 3):
-            raise ValueError("Choose an original 3840 × 1080 combined stereo image.")
+def cylinder_images(pair=None, *, slide=False):
+    if pair or slide:
+        if slide:
+            from test_glass_slide import slide_pair
+            views = slide_pair("slide-three-drops.png")
+        else:
+            combined = cv2.imread(str(pair))
+            if combined is None or combined.shape != (1080, 3840, 3):
+                raise ValueError("Choose an original 3840 × 1080 combined stereo image.")
+            views = np.hsplit(combined, 2)
         return {f"/dry-run/{side}.png": cv2.imencode(".png", view)[1].tobytes()
-                for side, view in zip(("first", "second"), np.hsplit(combined, 2))}
+                for side, view in zip(("first", "second"), views)}
     profile, calibration = load_registration()
     size = (1920, 1080)
     normal = np.array(profile["paper_plane_stereo"][:3])
@@ -97,6 +103,39 @@ class Board:
         self.close()
 
 
+class TimedPWMBoard(Board):
+    """Simulate the accepted/done/stop replies in timed_pwm_pump.ino."""
+    def __init__(self, device):
+        super().__init__(device)
+        self.pump_protocol = pump.PWM_FIRMWARE
+        self.pwm_done = set()
+        self.timeout = .5
+        self.deadlines = {}
+
+    def write(self, data):
+        if data in (b"0\n", b"P1 0\n", b"P2 0\n"):
+            if data == b"0\n":
+                self.deadlines.clear()
+            else:
+                self.deadlines.pop(int(data[1:2]), None)
+            self.replies.append(b"Stopped")
+        else:
+            match = re.fullmatch(rb"P([12]) (-?\d+) (\d+\.\d{3})\n", data)
+            if match and 1 <= abs(int(match[2])) <= 100 and float(match[3]) > 0:
+                self.deadlines[int(match[1])] = time.monotonic() + float(match[3])
+                self.replies.append(match[1] + b" Accepted")
+            else:
+                self.replies.append(b"Invalid power")
+        return len(data)
+
+    def read_until(self, size):
+        for channel, deadline in list(self.deadlines.items()):
+            if time.monotonic() >= deadline:
+                self.replies.append(f"{channel} Done".encode())
+                del self.deadlines[channel]
+        return super().read_until(size)
+
+
 class DryRun(Experiment):
     def __init__(self):
         super().__init__(use_codex=False)
@@ -141,9 +180,13 @@ class Handler(serve.WebcamHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pair", type=Path, help="Use a saved Full HD combined camera pair for both virtual cameras")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--slide", action="store_true", help="Replay the three-drop glass slide fixture")
+    source.add_argument("--pair", type=Path, help="Use a saved Full HD combined camera pair for both virtual cameras")
+    parser.add_argument("--pwm", action="store_true", help="Simulate the two-channel timed PWM sketch")
+    parser.add_argument("--port", type=int, default=8770, help="Local simulator port (0 chooses a free port)")
     args = parser.parse_args()
-    frames = cylinder_images(args.pair)
+    frames = cylinder_images(args.pair, slide=args.slide)
     printer = MockPrinter()
     for obj, field in (("motion_report","live_position"), ("toolhead","position"),
                        ("gcode_move","position"), ("gcode_move","gcode_position")):
@@ -152,13 +195,13 @@ def main():
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, {"PRINTER_ALLOW_MOTION":"1", "PUMP_PORT":"simulated"}))
         stack.enter_context(patch("experiment.printer_chat.SSHPrinter", return_value=printer))
-        stack.enter_context(patch.object(pump, "open_pump", Board))
+        stack.enter_context(patch.object(pump, "open_pump", TimedPWMBoard if args.pwm else Board))
         stack.enter_context(patch.object(serve, "apply_exposure", return_value=(True, "Synthetic cameras")))
         serve.experiment = DryRun()
         stack.callback(serve.experiment.pump.close)
-        server = stack.enter_context(serve.ThreadingHTTPServer(("127.0.0.1", 8770), Handler))
+        server = stack.enter_context(serve.DeskServer(("127.0.0.1", args.port), Handler))
         server.frames = frames
-        print("Cylinder loop dry run at http://localhost:8770/", flush=True)
+        print(f"Lab dry run at http://localhost:{server.server_port}/", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

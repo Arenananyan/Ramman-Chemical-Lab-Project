@@ -24,6 +24,8 @@ the two USB location IDs from `ioreg -p IOUSB -w0` directly to the script.
 
 Send `detect object` to capture both cameras and locate the cylinder cap automatically. Before registration, the browser looks for a matching red or dark cap against the light paper and outlines it in both frames. Image-only results carry no printer coordinates or move target.
 
+In **Printer control**, send `detect glass` to capture a fresh Full HD pair, or choose **Detect glass in this pair** on a saved Full HD capture. Place one flat microscope slide on the graph paper with marks A through D visible in both cameras. Lab Agents outlines the slide in each view and estimates its center in bed X/Y. Detection reports bed X/Y. For a Raman approach, start with a fresh `detect glass` capture. Under **Position Raman head over glass**, review the prefilled spot offset from the [December 10 XY measurement](profiles/raman-glass-xy-20261210.json). With the nozzle at X 0, Y 0, the stationary Raman spot was over X 48, Y 1 mm. The printer target is the detected slide center minus (48, 1) mm. Leave Z blank for horizontal travel at the capture height, or enter the absolute printer Z verified for this slide and optical working distance. Keep the registered paper and slide fixed. Select **Preview Raman approach**, check the path and choose **Approve move**. The slide image supplies no surface Z. This workflow only positions the head.
+
 ### Pump-off dry run on the replacement bed
 
 In [Lab Agents](http://localhost:8769/), choose **Printer control** and **Cylinder dry run · pump off**. The desk confirms the Arduino output is off. If the printer needs to move to the camera position, review and approve that path first. The desk captures both cameras at Full HD, recognizes the four December 3 bed marks across the two views and measures the upright red-capped cylinder.
@@ -34,7 +36,7 @@ The printer has its own Z zero. Enter the absolute printer Z you verified clears
 
 ### Cylinder run with a timed pump pulse
 
-In **Printer control**, select **Cylinder run · pump pulse**. After detection, choose **Pump 1 · D9** or **Pump 2 · D10** under **Cylinder pump**. Enter the verified absolute printer Z and the pulse duration (0.1–2 seconds). The approach preview shows the selected output. Both pumps stay off while the head travels to the cylinder and waits at the target.
+In **Printer control**, select **Cylinder run · pump pulse**. After detection, choose **Pump 1** or **Pump 2**, the direction, power, verified absolute printer Z, and pulse duration (0.1–2 seconds). The timed PWM firmware supports both directions and 1–100% power. With the older controller, choose forward at 100%. The approach and at-target previews display the same settings. Both pumps stay off while the head travels to the cylinder and waits at the target.
 
 At the target, check the selected pump’s outlet. It must be aligned over an open receiver or secured in a separate catch cup for a bench test. The camera measures the marked cylinder independently of the outlet. Confirm the receiver and approve the displayed duration to pulse that pump once. The desk waits for the Arduino to acknowledge OFF, lifts vertically and returns home. **Return without pulse** skips dispensing and uses the same return path. An expired pulse approval still permits this return.
 
@@ -269,6 +271,22 @@ signal display, and CSV download using a mocked browser document and canvas.
 
 ## Arduino pump control
 
+### Timed PWM
+
+The desk recognizes [timed_pwm_pump.ino](pump-control/timed_pwm_pump/timed_pwm_pump.ino) over USB serial at 9600 baud. On this sketch, pump 1 uses D9/D10 for direction and D2 for enable. Pump 2 uses D7/D8 for direction and D3 for PWM enable. Power is a duty-cycle percentage. Measuring dispensed volume requires a separate calibration.
+
+Close the Arduino Serial Monitor and choose the port displayed in the Arduino IDE when starting the desk. For example, from the project folder:
+
+```sh
+PUMP_PORT=/dev/cu.usbserial-1110 .venv/bin/python webcams/serve.py --port 8769 --keep-camera-settings
+```
+
+Open [Lab Agents](http://localhost:8769/), select **Pump control** (or **Printer control** when the printer is configured), then open **Pump controls**. Choose the pump, direction, power and duration. **Preview run** shows those settings before you approve. The equivalent chat command `pump 2 run -40 1.5` previews pump 2 in reverse at 40% for 1.5 seconds. Approve it in the same chat with `approve pump 2 run`. The web desk runs one pump at a time. Use **Stop selected pump** for one channel or **All pumps off** for both. The board times the run. This sketch reports command acceptance, completion and stops. It has no pin-state readback.
+
+To try the same controls using virtual hardware, run `.venv/bin/python tests/serve_cylinder_dry_run.py --pwm` and open the [simulator](http://localhost:8770/).
+
+### Fixed-power controllers
+
 Upload [timed_pump.ino](pump-control/timed_pump/timed_pump.ino) to the Arduino
 Nano (ATmega328P). Firmware V3 controls two active-low driver inputs, D9
 for pump 1 and D10 for pump 2. It drives both outputs HIGH at startup and
@@ -297,7 +315,7 @@ describes the output state. Measure the dispensed liquid separately.
 
 In Lab Agents, start `webcams/serve.py` with `PUMP_PORT` set to the Arduino
 serial device. Select **Printer control → Pump controls** and use **Read outputs**
-or type `pump status` to read the two control pins. Select **Pump 2 · D10**
+or type `pump status` to read the two control pins. Select **Pump 2**
 to address the second pump. `pump 2 pulse 0.5` previews a half-second pulse
 and `approve pump 2 pulse` approves that preview. `pump 2 off` stops D10.
 `pump off` and **All pumps off** stop both outputs. The replacement-bed
@@ -356,6 +374,20 @@ measures a selected correspondence. Model actions are limited to listed
 read-only operations. Use `ask …` for a text explanation. A chat retry can
 only return text. Submit pump commands directly and review moves in the
 originating thread. After an intervening conversation, use **Approve pulse** to confirm an experiment pulse explicitly.
+
+### Inspect a slide in Printer control
+
+Choose **Capture pair**, then **Detect drops**. The desk uses that same pair to outline the glass and number the drops in both cameras. **Detect glass** displays just the slide outline. Click a number in either view or in the table to select it. Clear drops can appear as highlights, so the detector also checks for a corresponding footprint in both views. A one-camera candidate or an ambiguous reflection appears under **Review**.
+
+Choose **Show Raman coordinates**, or ask the Photonics Assistant “Where should the Raman head go for the blue drop?” Both use the same detection and saved tool offset. **Preview approach** and “Move over it” use the selected drop. When several drops are visible without a selection, the assistant offers numbered choices. The preview uses the capture height. Focus Z requires a separate measurement. Saved pairs can be inspected again. A motion preview requires a fresh registered pair, and movement requires an explicit clearance check and approval.
+
+In **Printer control**, `move home` and `move X Y Z` travel in X/Y at the higher
+of the starting and destination heights. For a higher destination, the nozzle
+rises first. For a lower destination, it crosses in X/Y first and then lowers
+at the destination. The preview shows each waypoint. Cylinder runs lift to their
+travel height before crossing the bed. When a saved bed mesh is active, choose **Clear mesh and retry
+preview** in the chat. This unloads compensation for the current session and
+keeps the saved profile. Review the new path before choosing **Approve move**.
 
 The sidebar keeps a stable title, text, and experiment results for each chat in
 this browser. Opening the updated page migrates the earlier session history.

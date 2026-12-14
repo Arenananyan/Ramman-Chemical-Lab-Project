@@ -1,8 +1,9 @@
 """Local pump commands and the browser lease for manual operation."""
 from contextlib import nullcontext, suppress
+from dataclasses import dataclass, field
 import os
 import sys
-from threading import Lock, Timer
+from threading import Event, Lock, Timer
 import time
 from uuid import uuid4
 
@@ -14,9 +15,22 @@ import pump
 LEASE_SECONDS = 1.5
 
 
+@dataclass
+class TimedRun:
+    channel: int
+    power: int
+    duration_ms: int
+    port: object
+    phase: str = "pulsing"
+    message: str = ""
+    finished: Event = field(default_factory=Event)
+    timer: Timer | None = None
+
+
 class PumpChat:
     def __init__(self):
         self.lock = Lock()
+        self.timed = None
         self.port = None
         self.channel = None
         self.token = None
@@ -58,15 +72,119 @@ class PumpChat:
                 with suppress(OSError, pump.PumpError):
                     self.stop_manual()
 
-    def respond(self, words, *, before_pulse=None):
+    def settle_timed(self, run, phase, message, *, stop_unknown=False):
+        # Called with the pump lock held. Stale timers cannot finish a newer run.
+        if run.timer is not None:
+            run.timer.cancel()
+        if run.port is not None:
+            with suppress(OSError):
+                run.port.close()
+            run.port = None
+        self.timed = run if stop_unknown else None
+        run.phase, run.message = phase, message
+        run.finished.set()
+
+    def finish_timed(self, run):
+        with self.lock:
+            if self.timed is not run or run.finished.is_set():
+                return
+            try:
+                completed = pump.finish_pwm(run.port, run.channel)
+            except (OSError, pump.PumpError) as error:
+                self.settle_timed(run, "failed", f"Pump {run.channel} stop unconfirmed. Use All pumps off. {error}",
+                                  stop_unknown=True)
+                return
+            if completed:
+                self.settle_timed(run, "completed", f"Arduino reported pump {run.channel} Done.")
+            else:
+                self.settle_timed(run, "failed", f"Pump {run.channel} stop confirmed. Arduino did not report Done.")
+
+    def start_timed(self, channel, power, seconds, *, before_pulse):
+        channel, power, duration_ms = pump.pwm_parameters(channel, power, seconds)
         device = os.environ.get("PUMP_PORT")
         if not device:
             raise ValueError("Set PUMP_PORT to the Arduino serial device when starting the local server.")
         with self.lock:
+            if self.timed is not None or self.port is not None:
+                raise ValueError("Stop the current pump run before starting another.")
             try:
-                return self.run(words, device, before_pulse=before_pulse)
+                port = pump.open_pump(device)
+                return self.begin_timed(port, channel, power, duration_ms, before_pulse)
             except (OSError, pump.PumpError) as error:
                 raise ValueError(f"Pump command could not be confirmed. {error}") from error
+
+    def begin_timed(self, port, channel, power, duration_ms, before_pulse):
+        """Take ownership of this serial port with the pump lock held."""
+        run = TimedRun(channel, power, duration_ms, port)
+        try:
+            if pump.channel_firmware(port, channel) != pump.PWM_FIRMWARE:
+                raise ValueError("Variable power and direction require timed_pwm_pump.ino.")
+            if before_pulse:
+                before_pulse()
+        except BaseException:
+            port.close()
+            raise
+        self.timed = run
+        try:
+            pump.start_pwm(port, channel, power, duration_ms)
+            direction = "forward" if power > 0 else "reverse"
+            run.message = (f"Arduino accepted pump {channel} {direction} at {abs(power)}% "
+                           f"for {duration_ms / 1000} s.")
+            # The sketch can insert a 250 ms dead time on reversal.
+            run.timer = Timer(duration_ms / 1000 + .25, self.finish_timed, args=(run,))
+            run.timer.daemon = True
+            run.timer.start()
+        except (OSError, pump.PumpError, RuntimeError) as error:
+            try:
+                pump.stop_channel(port, channel)
+            except (OSError, pump.PumpError) as stop_error:
+                message = f"Pump {channel} stop unconfirmed. Use All pumps off. {stop_error}"
+                self.settle_timed(run, "failed", message, stop_unknown=True)
+                raise ValueError(message) from error
+            self.settle_timed(run, "failed", f"Pump {channel} start unconfirmed. Stop confirmed.")
+            raise ValueError(run.message) from error
+        return run
+
+    def stop_timed(self, device, channel):
+        run = self.timed
+        connection = nullcontext(run.port) if run.port is not None else pump.open_pump(device)
+        selected = channel is None or channel == run.channel
+        try:
+            with connection as port:
+                if channel is None:
+                    pump.stop(port)
+                else:
+                    pump.stop_channel(port, channel)
+        except (OSError, pump.PumpError) as error:
+            if selected:
+                self.settle_timed(run, "failed", f"Stop unconfirmed. Use All pumps off. {error}", stop_unknown=True)
+            raise
+        if selected:
+            message = f"Arduino confirmed stop for {'all pumps' if channel is None else f'pump {channel}'}. Pump {run.channel} timed run stopped."
+            self.settle_timed(run, "cancelled", message)
+            return message, None
+        return f"Arduino confirmed pump {channel} stopped. Pump {run.channel} timed run continues.", None
+
+    def respond(self, words, *, before_pulse=None):
+        device = os.environ.get("PUMP_PORT")
+        if not device:
+            raise ValueError("Set PUMP_PORT to the Arduino serial device when starting the local server.")
+        if len(words) == 5 and words[0] == "pump" and words[1] in ("1", "2") and words[2] == "run":
+            run = self.start_timed(int(words[1]), words[3], words[4], before_pulse=before_pulse)
+            return self.wait_timed(run)
+        with self.lock:
+            try:
+                result = self.run(words, device, before_pulse=before_pulse)
+            except (OSError, pump.PumpError) as error:
+                raise ValueError(f"Pump command could not be confirmed. {error}") from error
+        return self.wait_timed(result) if isinstance(result, TimedRun) else result
+
+    @staticmethod
+    def wait_timed(run):
+        run.finished.wait()
+        if run.phase != "completed":
+            raise ValueError(run.message)
+        return run.message, None
 
     def run(self, words, device, *, before_pulse=None):
         if not words or words[0] != "pump":
@@ -77,6 +195,14 @@ class PumpChat:
         if numbered:
             args = args[1:]
         label = f"pump {channel}" if numbered else "pump"
+        if self.timed is not None:
+            if args == ["off"]:
+                return self.stop_timed(device, channel if numbered else None)
+            if args == ["status"]:
+                return self.timed.message, None
+            if args in (["firmware"], ["pwm", "firmware"]):
+                return "Arduino identified as timed_pwm_pump.ino for this run.", None
+            raise ValueError("Stop the current timed pump run before starting another.")
         if args == ["off"] and not numbered:
             if self.port is not None:
                 self.stop_manual()
@@ -86,7 +212,7 @@ class PumpChat:
             return "Arduino confirmed pump output OFF.", None
         if self.port is not None and time.monotonic() >= self.expires:
             self.stop_manual()
-        if args in (["off"], ["firmware"], ["status"]):
+        if args in (["off"], ["firmware"], ["pwm", "firmware"], ["status"]):
             connection = nullcontext(self.port) if self.port is not None else pump.open_pump(device)
             with connection as port:
                 if args == ["off"]:
@@ -102,12 +228,18 @@ class PumpChat:
                             self.forget_manual()
                     return f"Arduino confirmed {label} output OFF.", None
                 if args == ["status"]:
+                    if getattr(port, "pump_protocol", None) == pump.PWM_FIRMWARE:
+                        return "Timed PWM firmware has no output-state readback. No timed run is active in this desk.", None
                     states = pump.output_status(port)
                     return f"Arduino output states: {states}.", None
                 if numbered:
                     version = pump.channel_firmware(port, channel)
                 else:
                     version = pump.firmware(port)
+            if version == pump.PWM_FIRMWARE:
+                return "Arduino reports timed_pwm_pump.ino. Both pumps support timed forward and reverse PWM.", None
+            if args == ["pwm", "firmware"]:
+                raise ValueError("Variable power and direction require timed_pwm_pump.ino.")
             if version == "PUMP V3":
                 return ("Arduino reports PUMP V3. Pump 1 uses D9 and pump 2 uses D10. "
                         "Each supports timed pulses (0.1–2.0 s) and manual ON with a 2-second timeout."), None
@@ -120,6 +252,8 @@ class PumpChat:
         if args == ["on"]:
             self.port = pump.open_pump(device)
             try:
+                if getattr(self.port, "pump_protocol", None) == pump.PWM_FIRMWARE:
+                    raise pump.PumpError("Use a timed run with power and duration on this PWM sketch.")
                 if channel == 1:
                     pump.stop(self.port)
                 pump.start_manual(self.port, channel)
@@ -138,7 +272,13 @@ class PumpChat:
             except ValueError as error:
                 raise ValueError("Enter the pulse duration in seconds, for example pump pulse 1.5.") from error
             duration = pump.pulse_duration_ms(seconds) / 1000
-            with pump.open_pump(device) as port:
+            port = pump.open_pump(device)
+            if getattr(port, "pump_protocol", None) == pump.PWM_FIRMWARE:
+                if before_pulse is None:
+                    port.close()
+                    raise ValueError(f"Preview pump {channel} pulse {duration:g} and approve it before dispensing.")
+                return self.begin_timed(port, channel, 100, round(duration * 1000), before_pulse)
+            with port:
                 if channel == 1:
                     pump.stop(port)
                 pump.pulse(port, duration, before_pulse=before_pulse, channel=channel)
@@ -164,6 +304,9 @@ class PumpChat:
 
     def close(self):
         with self.lock:
+            if self.timed is not None:
+                with suppress(OSError, pump.PumpError):
+                    self.stop_timed(os.environ.get("PUMP_PORT"), None)
             if self.port is not None:
                 with suppress(OSError, pump.PumpError):
                     self.stop_manual()

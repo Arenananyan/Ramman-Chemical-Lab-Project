@@ -35,9 +35,42 @@ class ConversationRoutingTest(unittest.TestCase):
             self.assertEqual(self.chat("որոշիր", has_selection=True)["client_action"], "measure point")
             self.assertIn("same mark", self.chat("determine")["messages"][0]["text"])
 
+    def test_slide_language_actions_receive_context_and_cannot_dispatch_motion(self):
+        context = {"has_capture": True, "analyzed": True, "has_glass": True, "selected": 1,
+                   "pending": "preview approach", "drops": [
+                       {"id": 1, "color": "blue", "status": "matched", "raman_xy_mm": [99, 99]},
+                       {"id": 2, "color": {}, "status": "review"}]}
+        for action, selector in [("show raman coordinates", "blue"), ("preview approach", "1")]:
+            with patch.object(self.app.assistant, "decide", return_value={
+                    "action": action, "message": "Understood.", "drop_selector": selector}) as model:
+                result = self.chat("What about that one in the new picture?", slide_context=context)
+            self.assertEqual(result, {"client_action": action, "drop_selector": selector})
+            received = model.call_args.args[1]["slide"]
+            self.assertEqual(received["selected"], 1)
+            self.assertEqual(received["pending"], "preview approach")
+            self.assertEqual(received["drops"], [{"id": 1, "color": "blue", "status": "matched"}])
+        for action, selector in [("approve move", ""), ("preview approach", "X99 Y99")]:
+            with patch.object(self.app.assistant, "decide", return_value={
+                    "action": action, "message": "OK", "drop_selector": selector}), self.assertRaises(ChatFailure):
+                self.chat("Take it from here", slide_context=context)
+        self.assertFalse(self.printer.submitted_scripts)
+        self.assertIsNone(self.app.run)
+
+    def test_connection_readout_only_checks_printer_status_and_usb_presence(self):
+        with TemporaryDirectory() as tmp:
+            port = Path(tmp, "serial")
+            with patch.dict("os.environ", {"SSH_HOST":"test", "PUMP_PORT":str(port)}), patch.object(self.app.pump, "respond") as pump:
+                self.assertFalse(self.app.connections()["pump_usb_present"])
+                port.touch()
+                info = self.app.connections()
+                self.assertTrue(info["pump_usb_present"])
+                self.assertEqual(info["printer"], "connected")
+                pump.assert_not_called()
+        self.assertFalse(self.printer.submitted_scripts)
+
     def test_model_actions_are_read_only_and_pump_start_remains_explicit(self):
         with patch.object(self.app.pump, "respond") as pump:
-            self.assertIn("submit `pump on`", self.chat("Can you turn on the pump?")["messages"][0]["text"])
+            self.assertIn("Open Pump controls", self.chat("Can you turn on the pump?")["messages"][0]["text"])
             with patch.object(self.app.assistant, "decide", return_value={"action": "status", "message": "Reading"}):
                 self.assertIn("Homed axes", self.chat("Give me the latest location")["messages"][0]["text"])
                 with self.assertRaises(ChatFailure):
@@ -87,6 +120,60 @@ class ConversationRoutingTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deleted"):
             self.chat("move home")
         self.assertEqual(self.chat("move home", thread="second")["phase"], "awaiting")
+        self.assertEqual(self.printer.submitted_scripts, [])
+
+    def test_mesh_recovery_requires_its_own_confirmation_then_previews_a_lift_before_xy(self):
+        mesh = self.printer.state["bed_mesh"]
+        mesh["profile_name"] = "default"
+        prompt = self.chat("move home")
+        self.assertTrue(prompt["mesh_clear_required"])
+        token = prompt["run_id"]
+        with patch.object(self.app.assistant, "decide", return_value={"action": "answer", "message": "Review the preview."}):
+            self.chat("yes", run_id=token)
+        self.assertEqual(self.app.run["phase"], "awaiting")
+        for text, thread, run_id in [
+            ("approve move", "first", token),
+            ("clear mesh and retry preview", "second", token), ("clear mesh and retry preview", "first", "old")
+        ]:
+            with self.subTest(text=text, thread=thread, run_id=run_id), self.assertRaises(ValueError):
+                self.chat(text, thread, run_id=run_id)
+        self.assertEqual(self.printer.state["bed_mesh"]["profile_name"], "default")
+        self.assertEqual(self.printer.submitted_scripts, [])
+        preview = self.chat("clear mesh and retry preview", run_id=token)
+        self.assertNotEqual(preview["run_id"], token)
+        self.assertNotIn("mesh_clear_required", preview)
+        self.assertEqual(preview["phase"], "awaiting")
+        self.assertEqual(self.app.run["plan"]["targets"], [[100, 100, 200], [100, 222, 200]])
+        self.assertIn("Raise to Z 200.000 mm, then move in X/Y.", preview["motion"])
+        self.assertEqual(self.printer.submitted_scripts, [])
+        for text in ("clear mesh and retry preview", "approve move"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.chat(text, run_id=token)
+        self.assertEqual(self.chat("approve move", run_id=preview["run_id"])["phase"], "completed")
+        self.assertEqual(len(self.printer.submitted_scripts), 1)
+
+    def test_mesh_prompt_cancel_expiry_failure_and_read_only_preview(self):
+        self.printer.state["bed_mesh"]["profile_name"] = "default"
+        for resolution in ("cancel", "expire", "busy", "retry"):
+            token = self.chat("preview 110 120 20")["run_id"]
+            confirm = "clear mesh and retry preview"
+            if resolution == "cancel":
+                self.assertEqual(self.chat("cancel", run_id=token)["phase"], "cancelled")
+            elif resolution == "expire":
+                self.app.run["expires"] = 0
+            elif resolution == "busy":
+                self.printer.state["print_stats"]["state"] = "printing"
+                self.assertEqual(self.chat(confirm, run_id=token)["phase"], "failed")
+                self.printer.state["print_stats"]["state"] = "standby"
+            else:
+                preview = self.chat(confirm, run_id=token)
+                self.assertEqual(preview["phase"], "completed")
+                self.assertIn("Preview.", preview["messages"][-1]["text"])
+                self.assertEqual(self.printer.state["bed_mesh"]["profile_name"], "")
+                break
+            with self.assertRaisesRegex(ValueError, "matching bed mesh"):
+                self.chat(confirm, run_id=token)
+            self.assertEqual(self.printer.state["bed_mesh"]["profile_name"], "default")
         self.assertEqual(self.printer.submitted_scripts, [])
 
     def test_global_stop_remains_available_on_an_old_tab_while_equipment_is_busy(self):

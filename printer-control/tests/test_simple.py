@@ -5,6 +5,7 @@ import io
 import importlib
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -189,6 +190,42 @@ class StartupAPI(FakeAPI):
 
 
 class WatchdogTests(unittest.TestCase):
+    def mesh_clear(self, before, after, *, stamp=2):
+        api = Mock()
+        api.call.side_effect = [
+            {'objects': list(before)}, {'status': before, 'eventtime': 1},
+            {}, {'status': after, 'eventtime': stamp},
+        ]
+        with tempfile.TemporaryDirectory() as folder, patch('printer_watchdog.API', return_value=api):
+            result = handle({'action': 'mesh-clear'}, lock_path=str(Path(folder) / 'lock'))
+        scripts = [args[1]['script'] for args, kwargs in api.call.call_args_list if args[0] == 'gcode/script']
+        self.assertEqual(scripts, ['BED_MESH_CLEAR'])
+        return result
+
+    def test_mesh_clear_accepts_only_z_correction_and_sends_only_the_temporary_clear(self):
+        after = mock_state()
+        before = copy.deepcopy(after)
+        before['bed_mesh'] = {'profile_name': 'default', 'mesh_matrix': [[0.12]]}
+        for field in ('position', 'gcode_position'):
+            before['gcode_move'][field][2] -= 0.12
+        result = self.mesh_clear(before, after)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['bed_mesh'], after['bed_mesh'])
+
+    def test_mesh_clear_requires_fresh_stationary_and_inactive_readback(self):
+        before = mock_state()
+        before['bed_mesh'] = {'profile_name': 'default', 'mesh_matrix': [[0.12]]}
+        for stamp, obj, key, value in ((1, 'webhooks', 'state', 'ready'),
+                                       (2, 'motion_report', 'live_velocity', 1),
+                                       (2, 'bed_mesh', 'mesh_matrix', [[0.0]]),
+                                       (2, 'print_stats', 'state', 'printing')):
+            after = mock_state()
+            after[obj][key] = value
+            with self.subTest(obj=obj, key=key):
+                result = self.mesh_clear(before, after, stamp=stamp)
+                self.assertFalse(result['ok'])
+                self.assertTrue(result['command_may_have_executed'])
+
     def startup_result(self, samples):
         api, stop = StartupAPI(samples), Mock(return_value=True)
         with patch('printer_watchdog.time.monotonic', side_effect=lambda: api.now):

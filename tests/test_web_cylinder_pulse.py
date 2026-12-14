@@ -8,7 +8,7 @@ import cv2
 from experiment.experimenter import MockPrinter
 from experiment.manager import Experiment
 from experiment.pump_chat import pump
-from serve_cylinder_dry_run import Board
+from serve_cylinder_dry_run import Board, TimedPWMBoard
 from test_replacement_bed import cropped_pair
 
 
@@ -133,6 +133,49 @@ class CylinderPulseWebTests(TestCase):
                           cylinder_pump_channel=2)
         self.assertEqual(self.printer.submitted_scripts, before)
         self.assertTrue(all(data in (b"S", b"?", b"I") for data, _ in self.serial))
+
+    def test_pwm_settings_follow_the_cylinder_from_preview_to_confirmed_pulse(self):
+        board = TimedPWMBoard("simulated")
+        sent = []
+        write = board.write
+
+        def record(data):
+            sent.append((data, self.position()))
+            return write(data)
+
+        self.enterContext(patch.object(board, "write", side_effect=record))
+        self.enterContext(patch.object(pump, "open_pump", return_value=board))
+        run_id = self.detected()
+        settings = dict(cylinder_pump_channel=2, cylinder_power_percent=-42, target_z=85, pulse_seconds=.125)
+        review = self.send("preview dry run", run_id=run_id, **settings)
+        self.assertEqual(review["cylinder_power_percent"], -42)
+        for invalid in (0, 101, .5, False, "42", 42, 100):
+            with self.subTest(power=invalid), self.assertRaises(ValueError):
+                self.send("approve dry run", run_id=review["run_id"], clearance_confirmed=True,
+                          **{**settings, "cylinder_power_percent": invalid})
+        waiting = self.send("approve dry run", run_id=review["run_id"], clearance_confirmed=True, **settings)
+        self.assertEqual(waiting["dry_stage"], "at_target", waiting["messages"])
+        self.assertEqual(self.send("cylinder run status")["cylinder_power_percent"], -42)
+        parked = self.position()
+        proof = {**settings, "run_id": waiting["run_id"], "receiver_confirmed": True}
+        for adjustment in ({"cylinder_power_percent": 42}, {"receiver_confirmed": False}):
+            with self.assertRaises(ValueError):
+                self.send("approve cylinder pulse", **{**proof, **adjustment})
+        with self.assertRaises(ValueError):
+            self.send("approve cylinder pulse", **{k:v for k,v in proof.items() if k != "cylinder_power_percent"})
+        self.assertFalse(any(data.startswith(b"P2 -") for data, _ in sent))
+        done = self.send("approve cylinder pulse", **proof)
+        self.assertEqual(done["phase"], "completed", done["messages"])
+        self.assertEqual([(data,pos) for data,pos in sent if data.startswith(b"P2 -")], [(b"P2 -42 0.125\n", parked)])
+        self.assertEqual(self.position(), [100, 222, 200])
+
+    def test_adjustable_power_requires_pwm_firmware_before_approach(self):
+        run_id = self.detected()
+        before = list(self.printer.submitted_scripts)
+        with self.assertRaisesRegex(ValueError, "timed_pwm_pump"):
+            self.send("preview dry run", run_id=run_id, target_z=90, pulse_seconds=.5,
+                      cylinder_pump_channel=1, cylinder_power_percent=40)
+        self.assertEqual(self.printer.submitted_scripts, before)
 
     def test_approved_pulse_occurs_once_only_at_target_then_returns_home(self):
         approval = self.arrive()

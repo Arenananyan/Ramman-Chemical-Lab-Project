@@ -7,7 +7,7 @@ import re
 import shlex
 import subprocess
 
-from printer_policy import DEFAULT_Z_SPEED, SafetyError, number, check_execution_state, check_state, fixed_z_offset, plan, plan_absolute, plan_xy_start, same_position, travel_limits
+from printer_policy import DEFAULT_Z_SPEED, SafetyError, number, check_execution_state, check_state, fixed_z_offset, mesh_active, plan, plan_absolute, plan_xy_start, same_position, travel_limits
 from printer_watchdog import AUDITED_HOMING_SIGNATURE, homing_state, validate_request
 
 
@@ -71,9 +71,14 @@ class MockPrinter:
             self.state['webhooks']['state'] = 'shutdown'
             return {'ok': True, 'stop_requested': True, 'stop_confirmed': True}
         if action in ('mesh-clear', 'mesh-load'):
-            check_state(self.state, z_offset=fixed_z_offset(self.state))
+            offset = fixed_z_offset(self.state)
+            start, _ = check_state(self.state, stationary=True, z_offset=offset, allow_mesh_z_correction=True)
+            mesh_active(self.state.get('bed_mesh'))
             self.state['bed_mesh'] = {'profile_name': request.get('profile', ''),
                                       'mesh_matrix': [[0.0]] if action == 'mesh-load' else [[]]}
+            if action == 'mesh-clear':
+                self.state['gcode_move']['position'][2] = start[2]
+                self.state['gcode_move']['gcode_position'][2] = start[2] - offset
             return {'ok': True, 'simulated': True, 'bed_mesh': copy.deepcopy(self.state['bed_mesh'])}
         if 'expected_limits_mm' in request and request['expected_limits_mm'] != travel_limits(self.state):
             raise SafetyError('Firmware travel limits changed since preview; preview again')

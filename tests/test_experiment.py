@@ -154,7 +154,7 @@ class SimulationTest(unittest.TestCase):
             self.assertFalse(app.available()["live_available"])
             self.assertIn("X 100.000", chat("status")["messages"][0]["text"])
             printer.state["bed_mesh"]["profile_name"] = "default"
-            with self.assertRaisesRegex(ValueError, r"SSH_HOST=printer.local \./printer-control/printerctl mesh-clear"):
+            with self.assertRaisesRegex(ValueError, "Enable printer control"):
                 chat("preview 105 100 5")
             printer.state["bed_mesh"]["profile_name"] = ""
             self.assertEqual(chat("move 105 100 5")["phase"], "idle")
