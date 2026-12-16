@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1350" height="862" viewBox="0 0 1350 862" role="img" aria-labelledby="title desc"><title id="title">Մեկ Arduino Nano և երկու PWM պոմպ</title><desc id="desc">L298N մոդուլով միացման օրինակ։ D9, D10 և D2 միանում են IN3, IN4 և ENB մուտքերին։ D7, D8 և D3 միանում են IN1, IN2 և ENA մուտքերին։ Պոմպերի սնուցման աղբյուրը և Nano-ն ունեն ընդհանուր GND։</desc><style>text{font-family:"Helvetica Neue","Noto Sans Armenian",Arial,sans-serif} .pin{font-family:Menlo,monospace;font-weight:650}</style>
+<rect x="0" y="0" width="1350" height="862" rx="0" fill="#fafbf8" stroke="none" stroke-width="1.6"/>
+<text x="55" y="72" text-anchor="start" font-size="43" font-weight="650" fill="#132e36" class="">Մեկ Arduino Nano և երկու PWM պոմպ</text>
+<text x="57" y="115" text-anchor="start" font-size="23" font-weight="400" fill="#4c646d" class="">Միացման օրինակ՝ L298N երկալիք դրայվերով</text>
+<path d="M56 145 H1294" fill="none" stroke="#b9c9cb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="57" y="184" width="330" height="495" rx="16" fill="#ffffff" stroke="#b9c9cb" stroke-width="1.6"/>
+<rect x="548" y="184" width="360" height="495" rx="16" fill="#ffffff" stroke="#b9c9cb" stroke-width="1.6"/>
+<text x="80" y="231" text-anchor="start" font-size="30" font-weight="650" fill="#132e36" class="">Arduino Nano</text>
+<text x="80" y="261" text-anchor="start" font-size="18" font-weight="400" fill="#4c646d" class="">USB ↔ համակարգիչ</text>
+<text x="574" y="231" text-anchor="start" font-size="30" font-weight="650" fill="#132e36" class="">L298N</text>
+<text x="574" y="260" text-anchor="start" font-size="18" font-weight="400" fill="#4c646d" class="">Երկու պոմպերի դրայվեր</text>
+<rect x="558" y="287" width="339" height="155" rx="10" fill="#e2f3eb" stroke="none" stroke-width="1.6"/>
+<text x="870" y="312" text-anchor="end" font-size="18" font-weight="650" fill="#097561" class="">Ալիք B</text>
+<text x="81" y="335" text-anchor="start" font-size="19" font-weight="400" fill="#4c646d" class="">Առաջ · PWM</text>
+<text x="366" y="335" text-anchor="end" font-size="21" font-weight="650" fill="#097561" class="pin">D9</text>
+<path d="M387 328 H548" fill="none" stroke="#097561" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="387" cy="328" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<circle cx="548" cy="328" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<text x="574" y="335" text-anchor="start" font-size="21" font-weight="650" fill="#097561" class="pin">IN3</text>
+<text x="81" y="382" text-anchor="start" font-size="19" font-weight="400" fill="#4c646d" class="">Հետ · PWM</text>
+<text x="366" y="382" text-anchor="end" font-size="21" font-weight="650" fill="#097561" class="pin">D10</text>
+<path d="M387 375 H548" fill="none" stroke="#097561" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="387" cy="375" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<circle cx="548" cy="375" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<text x="574" y="382" text-anchor="start" font-size="21" font-weight="650" fill="#097561" class="pin">IN4</text>
+<text x="81" y="429" text-anchor="start" font-size="19" font-weight="400" fill="#4c646d" class="">Միացում</text>
+<text x="366" y="429" text-anchor="end" font-size="21" font-weight="650" fill="#097561" class="pin">D2</text>
+<path d="M387 422 H548" fill="none" stroke="#097561" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="387" cy="422" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<circle cx="548" cy="422" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<text x="574" y="429" text-anchor="start" font-size="21" font-weight="650" fill="#097561" class="pin">ENB</text>
+<rect x="1078" y="323" width="216" height="89" rx="14" fill="#e2f3eb" stroke="#097561" stroke-width="1.6"/>
+<text x="1186" y="376" text-anchor="middle" font-size="26" font-weight="650" fill="#097561" class="">Պոմպ 1</text>
+<text x="880" y="358" text-anchor="end" font-size="19" font-weight="650" fill="#097561" class="pin">OUT3</text>
+<path d="M908 352 H1078" fill="none" stroke="#097561" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="908" cy="352" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<circle cx="1078" cy="352" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<text x="880" y="391" text-anchor="end" font-size="19" font-weight="650" fill="#097561" class="pin">OUT4</text>
+<path d="M908 385 H1078" fill="none" stroke="#097561" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="908" cy="385" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<circle cx="1078" cy="385" r="4.6" fill="white" stroke="#097561" stroke-width="2.5"/>
+<rect x="558" y="466" width="339" height="155" rx="10" fill="#e9f1fa" stroke="none" stroke-width="1.6"/>
+<text x="870" y="491" text-anchor="end" font-size="18" font-weight="650" fill="#2467ae" class="">Ալիք A</text>
+<text x="81" y="514" text-anchor="start" font-size="19" font-weight="400" fill="#4c646d" class="">Առաջ</text>
+<text x="366" y="514" text-anchor="end" font-size="21" font-weight="650" fill="#2467ae" class="pin">D7</text>
+<path d="M387 507 H548" fill="none" stroke="#2467ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="387" cy="507" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<circle cx="548" cy="507" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<text x="574" y="514" text-anchor="start" font-size="21" font-weight="650" fill="#2467ae" class="pin">IN1</text>
+<text x="81" y="561" text-anchor="start" font-size="19" font-weight="400" fill="#4c646d" class="">Հետ</text>
+<text x="366" y="561" text-anchor="end" font-size="21" font-weight="650" fill="#2467ae" class="pin">D8</text>
+<path d="M387 554 H548" fill="none" stroke="#2467ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="387" cy="554" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<circle cx="548" cy="554" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<text x="574" y="561" text-anchor="start" font-size="21" font-weight="650" fill="#2467ae" class="pin">IN2</text>
+<text x="81" y="608" text-anchor="start" font-size="19" font-weight="400" fill="#4c646d" class="">Միացում · PWM</text>
+<text x="366" y="608" text-anchor="end" font-size="21" font-weight="650" fill="#2467ae" class="pin">D3</text>
+<path d="M387 601 H548" fill="none" stroke="#2467ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="387" cy="601" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<circle cx="548" cy="601" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<text x="574" y="608" text-anchor="start" font-size="21" font-weight="650" fill="#2467ae" class="pin">ENA</text>
+<rect x="1078" y="502" width="216" height="89" rx="14" fill="#e9f1fa" stroke="#2467ae" stroke-width="1.6"/>
+<text x="1186" y="555" text-anchor="middle" font-size="26" font-weight="650" fill="#2467ae" class="">Պոմպ 2</text>
+<text x="880" y="537" text-anchor="end" font-size="19" font-weight="650" fill="#2467ae" class="pin">OUT1</text>
+<path d="M908 531 H1078" fill="none" stroke="#2467ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="908" cy="531" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<circle cx="1078" cy="531" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<text x="880" y="570" text-anchor="end" font-size="19" font-weight="650" fill="#2467ae" class="pin">OUT2</text>
+<path d="M908 564 H1078" fill="none" stroke="#2467ae" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="908" cy="564" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<circle cx="1078" cy="564" r="4.6" fill="white" stroke="#2467ae" stroke-width="2.5"/>
+<text x="365" y="654" text-anchor="end" font-size="20" font-weight="650" fill="#53616c" class="pin">GND</text>
+<path d="M387 647 H548" fill="none" stroke="#53616c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="387" cy="647" r="4.6" fill="white" stroke="#53616c" stroke-width="2.5"/>
+<circle cx="548" cy="647" r="4.6" fill="white" stroke="#53616c" stroke-width="2.5"/>
+<text x="575" y="654" text-anchor="start" font-size="20" font-weight="650" fill="#53616c" class="pin">GND</text>
+<path d="M463 647 V738 H548" fill="none" stroke="#53616c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="463" cy="647" r="5" fill="#53616c"/>
+<rect x="548" y="709" width="360" height="67" rx="9" fill="#f8efe5" stroke="#cfbca7" stroke-width="1.6"/>
+<text x="565" y="750" text-anchor="start" font-size="24" font-weight="650" fill="#53616c" class="">−</text>
+<text x="728" y="748" text-anchor="middle" font-size="19" font-weight="650" fill="#132e36" class="">Պոմպերի սնուցում</text>
+<text x="883" y="750" text-anchor="end" font-size="21" font-weight="650" fill="#a94c36" class="">+</text>
+<circle cx="548" cy="738" r="4.6" fill="white" stroke="#53616c" stroke-width="2.5"/>
+<circle cx="908" cy="738" r="4.6" fill="white" stroke="#a94c36" stroke-width="2.5"/>
+<path d="M908 738 H973 V647 H908" fill="none" stroke="#a94c36" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="908" cy="647" r="4.6" fill="white" stroke="#a94c36" stroke-width="2.5"/>
+<text x="884" y="654" text-anchor="end" font-size="19" font-weight="650" fill="#a94c36" class="pin">Vs / VM</text>
+<text x="56" y="814" text-anchor="start" font-size="18" font-weight="400" fill="#132e36" class="">Շարժիչների լարերը միանում են OUT ելքերին։</text>
+<text x="56" y="842" text-anchor="start" font-size="17" font-weight="400" fill="#4c646d" class="">Տրամաբանական սնուցումն ու ENA/ENB կապերի կարգավորումը ստուգիր ըստ քո մոդուլի։</text>
+</svg>

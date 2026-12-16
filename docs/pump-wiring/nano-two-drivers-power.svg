@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="615" viewBox="0 0 1140 615" role="img" aria-labelledby="title"><title id="title">Մեկ ադապտեր, երկու L298N և մեկ Arduino Nano</title><style>text{font-family:"Helvetica Neue","Noto Sans Armenian",Arial,sans-serif;fill:#17333e}.mono{font-family:Menlo,monospace}</style>
+<rect x="0" y="0" width="1140" height="615" rx="0" fill="#f7f9f8" stroke="#f7f9f8" stroke-width="1.6"/>
+<text x="42" y="58" text-anchor="start" class="" style="fill:#17333e" font-weight="700" font-size="36">Մեկ ադապտեր՝ երկու L298N դրայվերի համար</text>
+<text x="43" y="98" text-anchor="start" class="" style="fill:#4c6470" font-weight="450" font-size="22">Պոմպերի սնուցումը՝ զուգահեռ, Nano-ի սնուցումը՝ USB-ից</text>
+<rect x="40" y="137" width="200" height="139" rx="12" fill="white" stroke="#afc0c2" stroke-width="1.6"/>
+<text x="61" y="179" text-anchor="start" class="" style="fill:#17333e" font-weight="700" font-size="24">DC ադապտեր</text>
+<text x="211" y="205" text-anchor="middle" class="" style="fill:#b33d26" font-weight="700" font-size="25">+</text>
+<text x="211" y="256" text-anchor="middle" class="" style="fill:#344952" font-weight="700" font-size="25">−</text>
+<path d="M240 197 H879 V331" fill="none" stroke="#b33d26" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M552 197 V331" fill="none" stroke="#b33d26" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="552" cy="197" r="5" fill="#b33d26" stroke="#b33d26" stroke-width="3"/>
+<path d="M240 248 H542 M562 248 H869 M889 248 H1010 V331" fill="none" stroke="#344952" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M682 248 V331" fill="none" stroke="#344952" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M312 248 V331" fill="none" stroke="#344952" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="312" cy="248" r="5" fill="#344952" stroke="#344952" stroke-width="3"/>
+<circle cx="682" cy="248" r="5" fill="#344952" stroke="#344952" stroke-width="3"/>
+<circle cx="240" cy="197" r="6" fill="white" stroke="#b33d26" stroke-width="3"/>
+<circle cx="240" cy="248" r="6" fill="white" stroke="#344952" stroke-width="3"/>
+<rect x="189" y="331" width="205" height="101" rx="12" fill="#e9f3fa" stroke="#afc0c2" stroke-width="1.6"/>
+<text x="312" y="361" text-anchor="middle" class="mono" style="fill:#344952" font-weight="650" font-size="19">GND</text>
+<text x="292" y="403" text-anchor="middle" class="" style="fill:#1769a0" font-weight="700" font-size="23">Arduino Nano</text>
+<circle cx="312" cy="331" r="6" fill="white" stroke="#344952" stroke-width="3"/>
+<rect x="490.0" y="331" width="254" height="101" rx="12" fill="#edf4ef" stroke="#afc0c2" stroke-width="1.6"/>
+<circle cx="552" cy="331" r="6" fill="white" stroke="#b33d26" stroke-width="3"/>
+<circle cx="682" cy="331" r="6" fill="white" stroke="#344952" stroke-width="3"/>
+<text x="552" y="361" text-anchor="middle" class="mono" style="fill:#b33d26" font-weight="650" font-size="17">Vs / VM</text>
+<text x="682" y="361" text-anchor="middle" class="mono" style="fill:#344952" font-weight="650" font-size="18">GND</text>
+<text x="617.0" y="403" text-anchor="middle" class="" style="fill:#185448" font-weight="700" font-size="24">L298N  №1</text>
+<text x="617.0" y="468" text-anchor="middle" class="" style="fill:#3c6157" font-weight="500" font-size="19">Պոմպեր 1 և 2</text>
+<rect x="817.5" y="331" width="254" height="101" rx="12" fill="#edf4ef" stroke="#afc0c2" stroke-width="1.6"/>
+<circle cx="879" cy="331" r="6" fill="white" stroke="#b33d26" stroke-width="3"/>
+<circle cx="1010" cy="331" r="6" fill="white" stroke="#344952" stroke-width="3"/>
+<text x="879" y="361" text-anchor="middle" class="mono" style="fill:#b33d26" font-weight="650" font-size="17">Vs / VM</text>
+<text x="1010" y="361" text-anchor="middle" class="mono" style="fill:#344952" font-weight="650" font-size="18">GND</text>
+<text x="944.5" y="403" text-anchor="middle" class="" style="fill:#185448" font-weight="700" font-size="24">L298N  №2</text>
+<text x="944.5" y="468" text-anchor="middle" class="" style="fill:#3c6157" font-weight="500" font-size="19">Պոմպեր 3 և 4</text>
+<rect x="39" y="477" width="181" height="46" rx="12" fill="#e9f3fa" stroke="#afc0c2" stroke-width="1.6"/>
+<text x="130" y="507" text-anchor="middle" class="" style="fill:#1769a0" font-weight="600" font-size="19">Համակարգիչ</text>
+<path d="M220 500 H264 V432" fill="none" stroke="#1769a0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="276" y="498" text-anchor="start" class="mono" style="fill:#1769a0" font-weight="600" font-size="17">USB</text>
+<path d="M40 550 H1100" fill="none" stroke="#c5d0d2" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="42" y="584" text-anchor="start" class="" style="fill:#17333e" font-weight="450" font-size="19">Vs / VM-ը դրայվերի շարժիչների սնուցման մուտքն է։ Մոդուլի վրա այն հաճախ նշված է «+12V»։</text>
+</svg>
